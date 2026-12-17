@@ -2,8 +2,16 @@ name: Sync Android test branch
 
 on:
   workflow_dispatch:
+    inputs:
+      validation_only:
+        description: Build with a temporary key without publishing
+        type: boolean
+        default: false
   schedule:
     - cron: '17 6 * * *'
+  push:
+    branches:
+      - android-graveyard-test
 
 permissions:
   contents: write
@@ -15,11 +23,14 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Merge the latest stable release and graveyard changes
+        id: sync
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -32,6 +43,7 @@ jobs:
           git fetch --no-tags https://github.com/Card-Forge/forge.git "refs/tags/$tag"
           release="$(git rev-parse 'FETCH_HEAD^{commit}')"
           git fetch --no-tags origin master android-graveyard-test copilot/graveyard-aware-mill-targeting
+          old_test="$(git rev-parse origin/android-graveyard-test)"
           git switch -C sync-master origin/master
           if ! git merge-base --is-ancestor "$release" HEAD; then
             git merge --no-ff "$release" -m "Sync upstream release $tag"
@@ -45,3 +57,106 @@ jobs:
             git merge --no-ff origin/copilot/graveyard-aware-mill-targeting -m "Sync graveyard PR into Android test branch"
           fi
           git push --atomic origin sync-master:refs/heads/master sync-test:refs/heads/android-graveyard-test
+          if [ "$(git rev-parse sync-test)" != "$old_test" ]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true' || github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: android-graveyard-test
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare signing key
+        env:
+          VALIDATION_ONLY: ${{ inputs.validation_only }}
+          KEYSTORE_B64: ${{ secrets.TEST_ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.TEST_ANDROID_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ "$VALIDATION_ONLY" = true ]; then
+            export SIGN_PASSWORD=temporary-validation-password
+            keytool -genkeypair -keystore "$RUNNER_TEMP/forge-test.p12" -storetype PKCS12 \
+              -alias forge-test -keyalg RSA -keysize 3072 -validity 1 \
+              -storepass:env SIGN_PASSWORD -keypass:env SIGN_PASSWORD -dname 'CN=Temporary validation'
+          else
+            if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+              echo '::error::Configure TEST_ANDROID_KEYSTORE_B64 and TEST_ANDROID_KEYSTORE_PASSWORD before publishing.'
+              exit 1
+            fi
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/forge-test.p12"
+          fi
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Install Android tools and Maven plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            'build-tools;35.0.0' 'platform-tools' 'platforms;android-35'
+          plugin="$HOME/.m2/repository/com/simpligility/maven/plugins/android-maven-plugin/4.6.2"
+          mkdir -p "$plugin"
+          base=https://github.com/Card-Forge/android-maven-plugin/releases/download/4.6.2
+          curl --fail --location --retry 3 "$base/android-maven-plugin-4.6.2.jar" -o "$plugin/android-maven-plugin-4.6.2.jar"
+          curl --fail --location --retry 3 "$base/android-maven-plugin-4.6.2.pom" -o "$plugin/android-maven-plugin-4.6.2.pom"
+      - name: Build test APK and matching resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          export _JAVA_OPTIONS="-Xmx2g"
+          xvfb-run -a mvn -B install -Dmaven.test.skip=true
+          xvfb-run -a mvn -B -P android-release-build,android-dev-build package \
+            -Dandroid.sdk.path="$ANDROID_HOME" -Dandroid.buildToolsVersion=35.0.0 -Dmaven.test.skip=true
+      - name: Sign and verify test APK
+        env:
+          VALIDATION_ONLY: ${{ inputs.validation_only }}
+          KEYSTORE_PASSWORD: ${{ secrets.TEST_ANDROID_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$VALIDATION_ONLY" = true ]; then
+            export SIGN_PASSWORD=temporary-validation-password
+          else
+            export SIGN_PASSWORD="$KEYSTORE_PASSWORD"
+          fi
+          shopt -s nullglob
+          apks=(forge-gui-android/target/forge-dev-android-*.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected one unsigned development APK, found ${#apks[@]}."
+            exit 1
+          fi
+          mkdir -p upload
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/zipalign" -f -p 4 "${apks[0]}" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/forge-test.p12" --ks-key-alias forge-test \
+            --ks-pass env:SIGN_PASSWORD --key-pass env:SIGN_PASSWORD \
+            --out upload/forge-android-test-signed-aligned.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify --verbose upload/forge-android-test-signed-aligned.apk
+          "$tools/aapt" dump badging upload/forge-android-test-signed-aligned.apk | grep "package: name='forge.app.dev'"
+          cp forge-gui-android/target/{assets.zip,cardsfolder.zip,assets.manifest.gz} upload/
+          cp forge-gui-android/target/classes/assets/build.txt upload/build.txt
+          printf 'test' > upload/version.txt
+      - name: Publish test release
+        if: ${{ !inputs.validation_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view android-test --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create android-test --repo "$GITHUB_REPOSITORY" --target android-graveyard-test \
+              --prerelease --title 'Android test build' \
+              --notes 'Personal test build. Install the APK and keep the signing key backed up.'
+          fi
+          gh release upload android-test --repo "$GITHUB_REPOSITORY" --clobber \
+            upload/forge-android-test-signed-aligned.apk upload/assets.zip upload/cardsfolder.zip \
+            upload/assets.manifest.gz upload/version.txt upload/build.txt
