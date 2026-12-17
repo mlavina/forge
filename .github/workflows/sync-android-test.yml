@@ -11,7 +11,7 @@ on:
     - cron: '17 6 * * *'
   push:
     branches:
-      - android-graveyard-test
+      - android-staging
 
 permissions:
   contents: write
@@ -42,13 +42,13 @@ jobs:
           git check-ref-format "refs/tags/$tag"
           git fetch --no-tags https://github.com/Card-Forge/forge.git "refs/tags/$tag"
           release="$(git rev-parse 'FETCH_HEAD^{commit}')"
-          git fetch --no-tags origin master android-graveyard-test copilot/graveyard-aware-mill-targeting
-          old_test="$(git rev-parse origin/android-graveyard-test)"
+          git fetch --no-tags origin master android-staging copilot/graveyard-aware-mill-targeting
+          old_test="$(git rev-parse origin/android-staging)"
           git switch -C sync-master origin/master
           if ! git merge-base --is-ancestor "$release" HEAD; then
             git merge --no-ff "$release" -m "Sync upstream release $tag"
           fi
-          git switch -C sync-test origin/android-graveyard-test
+          git switch -C sync-test origin/android-staging
           if ! git merge-base --is-ancestor sync-master HEAD; then
             git merge --no-ff sync-master -m "Sync fork master into Android test branch"
           fi
@@ -56,7 +56,7 @@ jobs:
           if [ "$state" = OPEN ] && ! git merge-base --is-ancestor origin/copilot/graveyard-aware-mill-targeting HEAD; then
             git merge --no-ff origin/copilot/graveyard-aware-mill-targeting -m "Sync graveyard PR into Android test branch"
           fi
-          git push --atomic origin sync-master:refs/heads/master sync-test:refs/heads/android-graveyard-test
+          git push --atomic origin sync-master:refs/heads/master sync-test:refs/heads/android-staging
           if [ "$(git rev-parse sync-test)" != "$old_test" ]; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: android-graveyard-test
+          ref: android-staging
           fetch-depth: 0
           persist-credentials: false
       - name: Prepare signing key
@@ -153,7 +153,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! gh release view android-test --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create android-test --repo "$GITHUB_REPOSITORY" --target android-graveyard-test \
+            gh release create android-test --repo "$GITHUB_REPOSITORY" --target android-staging \
               --prerelease --title 'Android test build' \
               --notes 'Personal test build. Install the APK and keep the signing key backed up.'
           fi
