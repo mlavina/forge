@@ -1,0 +1,47 @@
+name: Sync Android test branch
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-test-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Merge the latest stable release and graveyard changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tag="$(gh release view --repo Card-Forge/forge --json tagName --jq .tagName)"
+          git check-ref-format "refs/tags/$tag"
+          git fetch --no-tags https://github.com/Card-Forge/forge.git "refs/tags/$tag"
+          release="$(git rev-parse 'FETCH_HEAD^{commit}')"
+          git fetch --no-tags origin master android-graveyard-test copilot/graveyard-aware-mill-targeting
+          git switch -C sync-master origin/master
+          if ! git merge-base --is-ancestor "$release" HEAD; then
+            git merge --no-ff "$release" -m "Sync upstream release $tag"
+          fi
+          git switch -C sync-test origin/android-graveyard-test
+          if ! git merge-base --is-ancestor sync-master HEAD; then
+            git merge --no-ff sync-master -m "Sync fork master into Android test branch"
+          fi
+          state="$(gh pr view 13243 --repo Card-Forge/forge --json state --jq .state)"
+          if [ "$state" = OPEN ] && ! git merge-base --is-ancestor origin/copilot/graveyard-aware-mill-targeting HEAD; then
+            git merge --no-ff origin/copilot/graveyard-aware-mill-targeting -m "Sync graveyard PR into Android test branch"
+          fi
+          git push --atomic origin sync-master:refs/heads/master sync-test:refs/heads/android-graveyard-test
