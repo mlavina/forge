@@ -24,6 +24,7 @@ import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.TriggerType;
 import forge.game.zone.PlayerZoneBattlefield;
+import forge.game.zone.Zone;
 import forge.game.zone.ZoneType;
 import forge.item.PaperCard;
 
@@ -279,6 +280,22 @@ public class GameCopier {
             newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
             newSa.setXManaCostPaid(origSa.getXManaCostPaid());
             SpellAbilityChoiceCopier.copyTargets(origSa, newSa, map::map);
+            if (origHostCard.getCastSA() != null) {
+                if (!origSa.equals(origHostCard.getCastSA())) {
+                    throw new IllegalStateException("Cannot copy different cast state of stack spell: " + origSa);
+                }
+                newCard.setCastSA(newSa);
+                Zone castFrom = origHostCard.getCastFrom();
+                if (castFrom != null) {
+                    if (castFrom.getPlayer() != null) {
+                        newCard.setCastFrom(map.map(castFrom.getPlayer()).getZone(castFrom.getZoneType()));
+                    } else if (castFrom.is(ZoneType.Stack)) {
+                        newCard.setCastFrom(newGame.getStackZone());
+                    } else {
+                        throw new IllegalStateException("Cannot map cast-from zone of stack spell: " + origSa);
+                    }
+                }
+            }
             newGame.getStack().restoreSpellForSnapshot(newSa,
                     origGame.getStack().getSpellsCastThisTurn().contains(origSa));
             stackMap.put(origSa, newSa);

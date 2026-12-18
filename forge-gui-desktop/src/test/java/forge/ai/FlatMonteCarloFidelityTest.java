@@ -203,6 +203,57 @@ public class FlatMonteCarloFidelityTest extends AITest {
     }
 
     @Test
+    public void copiedKickedPermanentKeepsItsCastStateWhenEntering() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        addCardToZone("Forest", ai, ZoneType.Library);
+        addCardToZone("Forest", ai, ZoneType.Library);
+        final Card woodreaders = addCardToZone("Citanul Woodreaders", ai, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility base = woodreaders.getFirstSpellAbility();
+        base.setActivatingPlayer(ai);
+        final forge.game.spellability.SpellAbility cast = forge.game.GameActionUtil.addOptionalCosts(
+                base, forge.game.GameActionUtil.getOptionalCostValues(base));
+        cast.setActivatingPlayer(ai);
+        cast.setHostCard(game.getAction().moveToStack(woodreaders, cast));
+        game.getStack().add(cast);
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        game.getStack().resolveStack();
+        AssertJUnit.assertEquals("the original permanent entered", 1, ai.getCreaturesInPlay().size());
+        AssertJUnit.assertTrue("the original permanent remains kicked", ai.getCreaturesInPlay().get(0).isOptionalCostPaid(
+                forge.game.spellability.OptionalCost.Kicker1));
+        game.getAction().checkStateEffects(true);
+        game.getStack().addAllTriggeredAbilitiesToStack();
+        AssertJUnit.assertEquals("the original kicked permanent has an enter trigger", 1, game.getStack().size());
+        copy.getStack().resolveStack();
+        copy.getAction().checkStateEffects(true);
+        copy.getStack().addAllTriggeredAbilitiesToStack();
+        AssertJUnit.assertEquals("the kicked permanent's enter trigger is on the stack", 1, copy.getStack().size());
+        copy.getStack().resolveStack();
+        AssertJUnit.assertEquals("the kicked permanent draws two cards",
+                2, copy.getPlayer(ai.getId()).getCardsIn(ZoneType.Hand).size());
+        AssertJUnit.assertEquals(0, ai.getCardsIn(ZoneType.Hand).size());
+    }
+
+    @Test
+    public void copiedSpellRemembersItWasCastFromExile() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        final Card fireball = addCardToZone("Delayed Blast Fireball", ai, ZoneType.Exile);
+        final forge.game.spellability.SpellAbility cast = fireball.getFirstSpellAbility();
+        cast.setActivatingPlayer(ai);
+        cast.setHostCard(game.getAction().moveToStack(fireball, cast));
+        game.getStack().add(cast);
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        copy.getStack().resolveStack();
+        game.getStack().resolveStack();
+        AssertJUnit.assertEquals("copied spell deals the exile-cast damage", 15, copy.getPlayer(opp.getId()).getLife());
+        AssertJUnit.assertEquals("original spell deals the same damage", 15, opp.getLife());
+    }
+
+    @Test
     public void copyOfTheStackPreservesTheChosenModeAndItsTargets() {
         final Game game = initAndCreateGame();
         final Player ai = game.getPlayers().get(1);
