@@ -139,19 +139,21 @@ public class AssetsDownloader {
                         String installer = new GuiDownloadZipService("", "update", installerURL,
                                 Forge.getDeviceAdapter().getDownloadsDir(), null, Forge.getSplashScreen().getProgressBar()).download(filename);
                         if (installer != null) {
-                            Forge.getDeviceAdapter().openFile(installer);
-                            Forge.isMobileAdventureMode = Forge.advStartup;
-                            Forge.exitAnimation(false);
-                            return;
+                            if (Forge.getDeviceAdapter().openFile(installer)) {
+                                Forge.isMobileAdventureMode = Forge.advStartup;
+                                Forge.exitAnimation(false);
+                                return;
+                            }
+                            SOptionPane.showOptionDialog("The update was downloaded but could not be opened. " +
+                                    "Install it from your Downloads folder, or try again later.",
+                                    "Update Failed", null, ImmutableList.of("Ok"));
+                        } else {
+                            SOptionPane.showOptionDialog("Could not download update. " +
+                                    "Press OK to proceed without update.", "Update Failed", null, ImmutableList.of("Ok"));
                         }
-                        switch (SOptionPane.showOptionDialog("Could not download update. " +
-                                "Press OK to proceed without update.", "Update Failed", null, ImmutableList.of("Ok"))) {
-                            default:
-                                if (!GuiBase.isAndroid()) {
-                                    run(runnable);
-                                    return;
-                                }
-                                break;
+                        if (!GuiBase.isAndroid()) {
+                            run(runnable);
+                            return;
                         }
                     }
                 } else {
