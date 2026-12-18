@@ -316,6 +316,7 @@ public class FlatMonteCarloFidelityTest extends AITest {
         final Game game = initAndCreateGame();
         final Player ai = game.getPlayers().get(1);
         addCards("Mountain", 4, ai);
+        addCards("Forest", 2, ai);
         addCardToZone("Reckless Impulse", ai, ZoneType.Hand);
         addCardToZone("Grizzly Bears", ai, ZoneType.Library);
         addCardToZone("Forest", ai, ZoneType.Library);
@@ -330,8 +331,8 @@ public class FlatMonteCarloFidelityTest extends AITest {
                 forge.game.GameActionUtil.getMayPlaySpellOptions(exiled.getFirstSpellAbility(), exiled, ai, false)
                         .stream().filter(sa -> sa.getDescription().contains(" by ")).findFirst().get();
         cast.setActivatingPlayer(ai);
-        cast.setHostCard(game.getAction().moveToStack(exiled, cast));
-        game.getStack().add(cast);
+        ((PlayerControllerAi) ai.getController()).playChosenSpellAbility(cast);
+        AssertJUnit.assertEquals("spell was paid for", 2, game.getStack().peekAbility().getPayingMana().size());
 
         try {
             new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();

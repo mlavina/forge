@@ -129,6 +129,29 @@ public class MatchupPostureTest extends AITest {
     }
 
     @Test
+    public void verifiesEvasiveAndHastyAttackersWithoutCountingInfectAsLifeDamage() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        addCard("Wind Drake", ai).setSickness(false);
+        addCard("Raging Goblin", ai).setSickness(true);
+        addCard("Yotian Soldier", ai).setSickness(false);
+        addCard("Plague Stinger", ai).setSickness(false);
+        Card groundBlocker = addCard("Grizzly Bears", opp);
+        groundBlocker.setTapped(true);
+        opp.setLife(4, null);
+        game.getPhaseHandler().devModeSet(PhaseType.COMBAT_DECLARE_ATTACKERS, ai);
+        game.getPhaseHandler().setCombat(new Combat(ai));
+
+        Assert.assertTrue(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+        opp.setLife(5, null);
+        Assert.assertFalse(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+        opp.setLife(4, null);
+        addCard("Wind Drake", opp);
+        Assert.assertFalse(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+    }
+
+    @Test
     public void visibleEffectsAndDelayedTriggersPreventLethalProof() {
         Game game = initAndCreateGame();
         Player ai = game.getPlayers().get(1);

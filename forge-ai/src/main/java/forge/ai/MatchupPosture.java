@@ -27,6 +27,7 @@ import forge.game.replacement.ReplacementEffect;
 import forge.game.replacement.ReplacementLayer;
 import forge.game.replacement.ReplacementType;
 import forge.game.spellability.SpellAbility;
+import forge.game.staticability.StaticAbility;
 import forge.game.staticability.StaticAbilityMode;
 import forge.game.zone.ZoneType;
 
@@ -173,7 +174,7 @@ public final class MatchupPosture {
             return false;
         }
         for (Card card : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
-            if (card.isFaceDown() || !card.getStaticAbilities().isEmpty()
+            if (card.isFaceDown() || card.getStaticAbilities().stream().anyMatch(a -> !harmlessCombatKeyword(a))
                     || !card.getReplacementEffects().isEmpty() || !card.getTriggers().isEmpty()
                     || card.getController() == defender && card.getSpellAbilities().stream()
                             .anyMatch(sa -> sa.isActivatedAbility() && !sa.isManaAbility())
@@ -184,7 +185,9 @@ public final class MatchupPosture {
         long unopposedDamage = 0;
         Map<Card, GameEntity> attack = new HashMap<>();
         for (Card creature : attacker.getCreaturesInPlay()) {
-            if (!creature.getKeywords().isEmpty() || !CombatUtil.canAttack(creature, defender)
+            if (creature.getKeywords().stream().anyMatch(k -> k.getKeyword() != Keyword.FLYING
+                    && k.getKeyword() != Keyword.HASTE && k.getKeyword() != Keyword.VIGILANCE)
+                    || !CombatUtil.canAttack(creature, defender)
                     || CombatUtil.getAttackCost(game, creature, defender) != null
                     || defender.getCreaturesInPlay().stream().anyMatch(blocker -> CombatUtil.canBlock(creature, blocker))) {
                 continue;
@@ -194,6 +197,23 @@ public final class MatchupPosture {
         }
         return unopposedDamage >= defender.getLife()
                 && new AttackConstraints(game.getCombat()).countViolations(attack) == 0;
+    }
+
+    private static boolean harmlessCombatKeyword(StaticAbility ability) {
+        if (ability.getKeyword() == null) {
+            return false;
+        }
+        Map<String, String> params = ability.getMapParams();
+        if (ability.getKeyword().getKeyword() == Keyword.FLYING) {
+            return ability.getMode().equals(Set.of(StaticAbilityMode.CantBlockBy))
+                    && Set.of("Mode", "Secondary", "Description", "ValidAttacker", "ValidBlocker").containsAll(params.keySet())
+                    && "Creature.Self".equals(params.get("ValidAttacker"))
+                    && "Creature.withoutFlying+withoutReach".equals(params.get("ValidBlocker"));
+        }
+        return ability.getKeyword().getKeyword() == Keyword.VIGILANCE
+                && ability.getMode().equals(Set.of(StaticAbilityMode.AttackVigilance))
+                && Set.of("Mode", "Secondary", "Description", "ValidCard").containsAll(params.keySet())
+                && "Card.Self".equals(params.get("ValidCard"));
     }
 
     private static final class AttackEstimate {
