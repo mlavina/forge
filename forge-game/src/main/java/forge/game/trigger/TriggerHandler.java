@@ -56,6 +56,10 @@ public class TriggerHandler {
         game = gameState;
     }
 
+    public boolean hasPendingOrDelayedTriggers() {
+        return !waitingTriggers.isEmpty() || !delayedTriggers.isEmpty() || !playerDefinedDelayedTriggers.isEmpty();
+    }
+
     public final void registerDelayedTrigger(final Trigger trig) {
         delayedTriggers.add(trig);
     }

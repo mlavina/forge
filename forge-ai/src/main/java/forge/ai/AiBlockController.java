@@ -1423,6 +1423,18 @@ public class AiBlockController {
                 && card.isPlaneswalker();
         boolean wantToTradeDownToSavePW = chanceToTradeDownToSaveWalker > 0;
 
+        if (!checkingOther && attacker.getController() != null
+                && attacker.getController().isOpponentOf(ai)
+                && AiProfileUtil.getBoolProperty(ai, AiProps.MATCHUP_POSTURE)) {
+            final MatchupPosture posture = MatchupPosture.forOpponent(ai.getGame(), ai, attacker.getController());
+            if (posture.posture == MatchupPosture.Posture.STABILIZE) {
+                chance = Math.min(100, chance + 20);
+            } else if (posture.posture == MatchupPosture.Posture.PROTECT_LEAD
+                    && blocker.getNetPower() >= posture.myRepeatableDps * 0.5) {
+                chance = Math.max(0, chance - 20);
+            }
+        }
+
         return ((evalBlk <= evalAtk + 1) || (wantToSavePlaneswalker && wantToTradeDownToSavePW)) // "1" accounts for tapped.
                 && powerParityOrHigher
                 && (creatureParityOrAllowedDiff || wantToTradeWithCreatInHand)

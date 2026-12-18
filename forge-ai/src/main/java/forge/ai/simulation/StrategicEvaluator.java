@@ -4,6 +4,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 import forge.ai.ComputerUtilCard;
+import forge.ai.AiProfileUtil;
+import forge.ai.AiProps;
+import forge.ai.MatchupPosture;
 import forge.game.card.Card;
 import forge.game.card.CardCollectionView;
 import forge.game.card.CounterEnumType;
@@ -57,6 +60,14 @@ final class StrategicEvaluator {
         if (cfg.strategicWeightPercent <= 0) {
             return 0;
         }
+        MatchupPosture posture = null;
+        if (cfg.plan != null && cfg.plan != DeckPlan.NONE
+                && AiProfileUtil.getBoolProperty(simAi, AiProps.MATCHUP_POSTURE)) {
+            final Player opponent = simAi.getWeakestOpponent();
+            if (opponent != null) {
+                posture = MatchupPosture.forOpponent(simAi.getGame(), simAi, opponent);
+            }
+        }
         int adj = 0;
         try {
             adj += handTerm(simAi);
@@ -64,7 +75,7 @@ final class StrategicEvaluator {
             adj += forge.ai.GraveyardPlan.fuelValue(simAi);
             adj += answerTerm(simAi);
             adj += threatQualityTerm(simAi);
-            adj += planTerm(simAi, cfg.plan);
+            adj += planTerm(simAi, cfg.plan, posture);
             adj += ComboCatalog.term(simAi); // a known combo assembled in the hand and on the battlefield
             adj += AntiCombo.term(simAi); // the combo pieces the opponents have in play, on the stack or to bring back
             adj += DonateCombo.term(simAi); // harmful DonateMe permanents successfully given to an opponent
@@ -78,7 +89,7 @@ final class StrategicEvaluator {
      * What the deck is for (see {@link DeckPlan}): damage dealt to the opponent counts more for an aggro or burn deck,
      * the AI's own life more for a control deck, and a ramp deck values the lands and mana creatures it has beyond four.
      */
-    private static int planTerm(final Player simAi, final DeckPlan plan) {
+    private static int planTerm(final Player simAi, final DeckPlan plan, final MatchupPosture posture) {
         if (plan == null || plan == DeckPlan.NONE) {
             return 0;
         }
@@ -87,10 +98,17 @@ final class StrategicEvaluator {
         // commander on the table, commander damage, the combos of the format and what the commander's strategy likes
         adj += plan.commander.term(simAi);
         final Player opp = simAi.getWeakestOpponent();
-        if (opp != null) {
-            adj += plan.opponentLifeExtra * Math.max(0, Math.min(20, 20 - opp.getLife()));
+        double opponentLifeWeight = plan.opponentLifeExtra;
+        double ownLifeWeight = plan.ownLifeExtra;
+        if (opp != null && posture != null) {
+            final double aggression = posture.aggressionScore;
+            final double blend = Math.min(1.0, Math.abs(aggression)) * 0.35;
+            opponentLifeWeight += blend * ((aggression > 0 ? 5 : 0) - opponentLifeWeight);
+            ownLifeWeight += blend * ((aggression < 0 ? 3 : 0) - ownLifeWeight);
         }
-        adj -= plan.ownLifeExtra * Math.max(0, Math.min(20, 20 - simAi.getLife()));
+        final int oppLifeLost = opp == null ? 0 : Math.max(0, Math.min(20, 20 - opp.getLife()));
+        final int ownLifeLost = Math.max(0, Math.min(20, 20 - simAi.getLife()));
+        adj += (int) Math.round(opponentLifeWeight * oppLifeLost - ownLifeWeight * ownLifeLost);
         if (plan.manaDevelopmentExtra > 0) {
             int sources = 0;
             // a Signet or a filter land that nothing can pay for is no mana development

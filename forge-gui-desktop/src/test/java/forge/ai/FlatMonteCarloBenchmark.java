@@ -22,7 +22,6 @@ import forge.ai.simulation.FlatMonteCarloStats;
 import forge.deck.Deck;
 import forge.deck.io.DeckSerializer;
 import forge.game.Game;
-import forge.game.GameEndReason;
 import forge.game.GameRules;
 import forge.game.GameType;
 import forge.game.Match;
@@ -40,7 +39,8 @@ import forge.util.MyRandom;
  * hold values, fixed playout length, no target variants), {@code MCnew} Monte Carlo with the refinements, and
  * {@code MCnoTV} the refinements without trying other targets, {@code MCmax} the refinements at the maximum
  * (desktop) strength, {@code MCnoResp} and {@code MCmaxNoResp} are MCnew and MCmax with the opponent never answering
- * inside a rollout.
+ * inside a rollout. {@code Hposture} and {@code MCposture} enable the experimental matchup posture in otherwise
+ * identical heuristic and MCnew profiles.
  * <p>
  * Every pair of decks is played in blocks of four games in which both the deck each arm plays and the seat (who goes
  * first) alternate, so that neither a lopsided matchup nor the first player advantage can favour an arm. A few hundred
@@ -51,9 +51,11 @@ import forge.util.MyRandom;
  *     -Dflatmc.arms=H,MCnew -Dflatmc.games=16 -Dflatmc.decks=deckA.dck,deckB.dck,deckC.dck,deckD.dck
  * </pre>
  * Decks are paired in the order given (A against B, C against D, ...). Options: {@code flatmc.games} (multiple of
- * four, default 8), {@code flatmc.timeout} seconds per game before it is called a draw (default 150),
+ * four, default 8), {@code flatmc.timeout} seconds per game (default 150),
  * {@code flatmc.seed} (default 1000), {@code flatmc.budget=fixed} to take the time budget out of the picture so that
- * results do not depend on how busy the machine is. The last lines of every matchup are the
+ * results do not depend on how busy the machine is. Set {@code flatmc.paired=true} to play blocks of eight:
+ * both seat and deck assignments are repeated with the arms exchanged and the same seed. Timeouts and errors fail
+ * the run rather than being reported as draws. The last lines of every matchup are the
  * {@code FLATMC-STATS} lines of {@link FlatMonteCarloStats}.
  */
 public class FlatMonteCarloBenchmark extends AITest {
@@ -76,16 +78,50 @@ public class FlatMonteCarloBenchmark extends AITest {
         }
     }
 
+    static final class Assignment {
+        final boolean seatSwap;
+        final boolean deckSwap;
+        final boolean armSwap;
+        final long seed;
+
+        private Assignment(final int game, final long seed0, final boolean paired) {
+            seatSwap = game % 2 == 1;
+            deckSwap = game / 2 % 2 == 1;
+            armSwap = paired && game / 4 % 2 == 1;
+            seed = seed0 + (paired ? game / 8 : game);
+        }
+    }
+
+    static Assignment assignment(final int game, final long seed0, final boolean paired) {
+        return new Assignment(game, seed0, paired);
+    }
+
+    static Deck loadDeck(final String path) {
+        final File file = new File(path);
+        if (!file.isFile()) {
+            throw new IllegalArgumentException("Benchmark deck file does not exist: " + file.getAbsolutePath());
+        }
+        final Deck deck = DeckSerializer.fromFile(file);
+        if (deck == null) {
+            throw new IllegalArgumentException("Could not load benchmark deck: " + file.getAbsolutePath());
+        }
+        return deck;
+    }
+
     private static Arm arm(final String name) {
         switch (name) {
             case "H":
                 return new Arm("H", "Default", false);
+            case "Hposture":
+                return new Arm("Hposture", "Posture", false);
             case "MCorig":
                 return new Arm("MCorig", "FlatMcOrig", true);
             case "MCnoTV":
                 return new Arm("MCnoTV", "FlatMcNoTargets", true);
             case "MCnew":
                 return new Arm("MCnew", "FlatMcNew", true);
+            case "MCposture":
+                return new Arm("MCposture", "FlatMcPosture", true);
             case "MCmax":
                 return new Arm("MCmax", "FlatMcNew", true, true);
             case "MCnoResp":
@@ -94,7 +130,7 @@ public class FlatMonteCarloBenchmark extends AITest {
                 return new Arm("MCmaxNoResp", "FlatMcNoResponses", true, true);
             default:
                 throw new IllegalArgumentException("unknown arm " + name
-                        + " (use H, MCorig, MCnoTV, MCnew, MCmax, MCnoResp or MCmaxNoResp)");
+                        + " (use H, Hposture, MCorig, MCnoTV, MCnew, MCposture, MCmax, MCnoResp or MCmaxNoResp)");
         }
     }
 
@@ -122,10 +158,13 @@ public class FlatMonteCarloBenchmark extends AITest {
                 (base.replace("FLAT_MC_OPPONENT_RESPONSES=true", "FLAT_MC_OPPONENT_RESPONSES=false")
                         + "\nFLAT_MC_OPPONENT_RESPONSES=false\n" + extra).getBytes(StandardCharsets.UTF_8));
         Files.write(new File(dir, "FlatMcNew.ai").toPath(), (base + extra).getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(dir, "Posture.ai").toPath(), (base + "\nMATCHUP_POSTURE=true\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(dir, "FlatMcPosture.ai").toPath(),
+                (base + extra + "\nMATCHUP_POSTURE=true\n").getBytes(StandardCharsets.UTF_8));
         return dir;
     }
 
-    /** @return 0 if the first seat won, 1 if the second did, -1 for a draw or a game that took too long */
+    /** @return 0 if the first seat won, 1 if the second did, -1 for an actual draw. */
     private static int play(final ExecutorService pool, final Deck[] decks, final Arm[] arms, final long seed,
                             final int timeoutSeconds, final int[] turnsOut) throws InterruptedException {
         MyRandom.setRandom(new Random(seed));
@@ -149,20 +188,23 @@ public class FlatMonteCarloBenchmark extends AITest {
             ((PlayerControllerAi) p.getController()).getAi().setFlatMonteCarloOverride(arms[idx].monteCarlo);
             ((PlayerControllerAi) p.getController()).getAi().setFlatMonteCarloMaxOverride(arms[idx].max);
         }
-        final Future<?> running = pool.submit(() -> match.startGame(game));
+        final Future<?> running = pool.submit(() -> {
+            MyRandom.setRandom(new Random(seed));
+            match.startGame(game);
+        });
         try {
             running.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (final TimeoutException e) {
             running.cancel(true);
-            game.setGameOver(GameEndReason.Draw);
-            turnsOut[0] = game.getPhaseHandler().getTurn();
-            return -1;
+            throw new IllegalStateException("benchmark game timed out: seed=" + seed, e);
         } catch (final ExecutionException e) {
-            System.err.println("benchmark game failed: " + e.getCause());
-            return -1;
+            throw new IllegalStateException("benchmark game failed: seed=" + seed, e.getCause());
         }
         turnsOut[0] = game.getPhaseHandler().getTurn();
-        if (game.getOutcome() == null || game.getOutcome().isDraw()) {
+        if (game.getOutcome() == null) {
+            throw new IllegalStateException("benchmark game produced no outcome: seed=" + seed);
+        }
+        if (game.getOutcome().isDraw()) {
             return -1;
         }
         return game.getOutcome().getWinningLobbyPlayer().getName().startsWith("P0") ? 0 : 1;
@@ -174,14 +216,22 @@ public class FlatMonteCarloBenchmark extends AITest {
             return;
         }
         final String[] armNames = System.getProperty("flatmc.arms", "H,MCnew").split(",");
+        if (armNames.length != 2) {
+            throw new IllegalArgumentException("give exactly two benchmark arms");
+        }
         final Arm armA = arm(armNames[0].trim());
         final Arm armB = arm(armNames[1].trim());
         final int games = Integer.getInteger("flatmc.games", 8);
         final int timeout = Integer.getInteger("flatmc.timeout", 150);
         final long seed0 = Long.getLong("flatmc.seed", 1000L);
+        final boolean paired = Boolean.getBoolean("flatmc.paired");
         final String[] deckFiles = System.getProperty("flatmc.decks", "").split(",");
         if (deckFiles.length < 2) {
             throw new IllegalArgumentException("give at least two decks with -Dflatmc.decks=a.dck,b.dck");
+        }
+        if (deckFiles.length % 2 != 0 || games <= 0 || games % (paired ? 8 : 4) != 0 || timeout <= 0) {
+            throw new IllegalArgumentException("use deck pairs, a positive timeout and a positive game count divisible by "
+                    + (paired ? 8 : 4));
         }
 
         final File profiles = writeProfiles();
@@ -192,25 +242,35 @@ public class FlatMonteCarloBenchmark extends AITest {
         });
         AiProfileUtil.loadAllProfiles(profiles.getPath());
         try {
+            System.out.println("CONFIG arms=" + armA.label + "," + armB.label + " games=" + games
+                    + " seed=" + seed0 + " paired=" + paired + " timeout=" + timeout);
             for (int d = 0; d + 1 < deckFiles.length; d += 2) {
-                final Deck deckA = DeckSerializer.fromFile(new File(deckFiles[d].trim()));
-                final Deck deckB = DeckSerializer.fromFile(new File(deckFiles[d + 1].trim()));
+                final Deck deckA = loadDeck(deckFiles[d].trim());
+                final Deck deckB = loadDeck(deckFiles[d + 1].trim());
                 FlatMonteCarloStats.reset();
                 int winsA = 0;
                 int winsB = 0;
                 int draws = 0;
                 int turnsTotal = 0;
+                int gamesWithRolloutFailures = 0;
                 final long t0 = System.nanoTime();
                 for (int g = 0; g < games; g++) {
-                    final boolean seatSwap = g % 2 == 1;
-                    final boolean deckSwap = g / 2 % 2 == 1;
+                    final Assignment assignment = assignment(g, seed0, paired);
+                    final boolean seatSwap = assignment.seatSwap;
+                    final boolean deckSwap = assignment.deckSwap;
+                    final boolean armSwap = assignment.armSwap;
+                    final long seed = assignment.seed;
                     final Deck ofA = deckSwap ? deckB : deckA;
                     final Deck ofB = deckSwap ? deckA : deckB;
+                    final Arm armOfA = armSwap ? armB : armA;
+                    final Arm armOfB = armSwap ? armA : armB;
                     final int[] turns = new int[1];
+                    final int failuresBefore = FlatMonteCarloStats.getFailureCount();
                     final int r = seatSwap
-                            ? play(pool, new Deck[] { ofB, ofA }, new Arm[] { armB, armA }, seed0 + g, timeout, turns)
-                            : play(pool, new Deck[] { ofA, ofB }, new Arm[] { armA, armB }, seed0 + g, timeout, turns);
-                    final int w = r < 0 ? -1 : seatSwap ? 1 - r : r; // 0: arm A won
+                            ? play(pool, new Deck[] { ofB, ofA }, new Arm[] { armOfB, armOfA }, seed, timeout, turns)
+                            : play(pool, new Deck[] { ofA, ofB }, new Arm[] { armOfA, armOfB }, seed, timeout, turns);
+                    final int deckWinner = r < 0 ? -1 : seatSwap ? 1 - r : r;
+                    final int w = deckWinner < 0 ? -1 : armSwap ? 1 - deckWinner : deckWinner;
                     if (w < 0) {
                         draws++;
                     } else if (w == 0) {
@@ -219,12 +279,19 @@ public class FlatMonteCarloBenchmark extends AITest {
                         winsB++;
                     }
                     turnsTotal += turns[0];
-                    System.out.println("GAME " + deckA.getName() + " vs " + deckB.getName() + " g" + g + " winner="
-                            + (w < 0 ? "draw" : w == 0 ? armA.label : armB.label) + " turns=" + turns[0]);
+                    final int failures = FlatMonteCarloStats.getFailureCount() - failuresBefore;
+                    if (failures > 0) {
+                        gamesWithRolloutFailures++;
+                    }
+                    System.out.println("GAME " + ofA.getName() + " (" + armOfA.label + ") vs " + ofB.getName()
+                            + " (" + armOfB.label + ") g" + g + " seed=" + seed + " seatSwap=" + seatSwap + " winner="
+                            + (w < 0 ? "draw" : w == 0 ? armA.label : armB.label) + " turns=" + turns[0]
+                            + " rolloutFailures=" + failures);
                 }
                 System.out.println("MATCHUP " + deckA.getName() + " vs " + deckB.getName() + " " + armA.label + "=" + winsA
                         + " " + armB.label + "=" + winsB + " draws=" + draws + " games=" + games + " avgTurns="
-                        + turnsTotal / (double) games + " totalMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0));
+                        + turnsTotal / (double) games + " gamesWithRolloutFailures=" + gamesWithRolloutFailures
+                        + " totalMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0));
                 System.out.println(FlatMonteCarloStats.summary());
             }
         } finally {

@@ -39,6 +39,7 @@ public final class FlatMonteCarloStats {
     private static long prunedLines;
     private static long totalNanos;
     private static long maxNanos;
+    private static int failureCount;
 
     private FlatMonteCarloStats() {
     }
@@ -66,6 +67,7 @@ public final class FlatMonteCarloStats {
             prunedLines = 0;
             totalNanos = 0;
             maxNanos = 0;
+            failureCount = 0;
         }
     }
 
@@ -260,6 +262,7 @@ public final class FlatMonteCarloStats {
     /** A rollout or a whole decision ended in an unexpected exception. */
     public static void noteFailure(final String message) {
         synchronized (LOCK) {
+            failureCount++;
             bumpBounded(FAILURES, message == null ? "null" : message.length() > 160 ? message.substring(0, 160) : message);
         }
     }
@@ -311,11 +314,7 @@ public final class FlatMonteCarloStats {
     /** Total number of rollouts or decisions that ended in an exception. */
     public static int getFailureCount() {
         synchronized (LOCK) {
-            int total = 0;
-            for (final int[] n : FAILURES.values()) {
-                total += n[0];
-            }
-            return total;
+            return failureCount;
         }
     }
 
@@ -350,7 +349,7 @@ public final class FlatMonteCarloStats {
                     "FLATMC-STATS decisions=%d byRollouts=%d rollouts=%d rolloutsPerDecision=%.2f rolloutsPerSec=%.1f"
                             + " pruned=%d avgMs=%.2f p50Ms=%.2f p95Ms=%.2f p99Ms=%.2f maxMs=%.2f failures=%d unsimulatableCards=%d",
                     decisions, decidedByRollouts, rollouts, rolloutsPerDecision, rolloutsPerSecond, prunedLines, avgMs,
-                    p50, p95, p99, maxNanos / 1e6, failureTotalLocked(), UNSIMULATABLE.size()));
+                    p50, p95, p99, maxNanos / 1e6, failureCount, UNSIMULATABLE.size()));
             sb.append('\n').append(String.format(java.util.Locale.ROOT,
                     "FLATMC-POINTS approved0=%d approved1=%d approved2=%d approved3plus=%d outOfBudget=%d targetVariants=%d extras=%d",
                     POINTS_BY_APPROVED[0], POINTS_BY_APPROVED[1], POINTS_BY_APPROVED[2], POINTS_BY_APPROVED[3], pointsOutOfBudget,
@@ -378,14 +377,6 @@ public final class FlatMonteCarloStats {
             }
         }
         return sb.toString();
-    }
-
-    private static int failureTotalLocked() {
-        int total = 0;
-        for (final int[] n : FAILURES.values()) {
-            total += n[0];
-        }
-        return total;
     }
 
     /** "key=count; key=count" with the most frequent keys first, at most {@code limit} of them. */

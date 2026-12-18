@@ -9,6 +9,7 @@ import forge.card.CardRules;
 import forge.card.CardType;
 import forge.card.CardStateName;
 import forge.game.*;
+import forge.game.ability.effects.CharmEffect;
 import forge.game.ability.effects.DetachedCardEffect;
 import forge.game.card.*;
 import forge.game.card.token.TokenInfo;
@@ -23,6 +24,7 @@ import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.TriggerType;
 import forge.game.zone.PlayerZoneBattlefield;
+import forge.game.zone.Zone;
 import forge.game.zone.ZoneType;
 import forge.item.PaperCard;
 
@@ -259,26 +261,48 @@ public class GameCopier {
         Collections.reverse(entries);
         for (SpellAbilityStackInstance origEntry : entries) {
             SpellAbility origSa = origEntry.getSpellAbility();
+            if (!origSa.isSpell()) {
+                throw new IllegalStateException("Cannot copy non-spell stack ability: " + origSa);
+            }
             Card origHostCard = origSa.getHostCard();
             Card newCard = map.map(origHostCard);
-            SpellAbility newSa = null;
-            if (origSa.isSpell()) {
-                newSa = findSAInCard(origSa, newCard);
+            SpellAbility newSa = findSAInCard(origSa, newCard);
+            if (newSa == null) {
+                throw new IllegalStateException("Cannot copy stack spell: " + origSa);
             }
-            if (newSa != null) {
-                newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
-                try {
-                    SpellAbilityChoiceCopier.copyTargets(origSa, newSa, map::map);
-                } catch (final RuntimeException e) {
-                    // a target that is not in the copy (it left the game meanwhile): leave this entry out rather
-                    // than lose the whole copy
-                    clearTargets(newSa);
-                    continue;
+            newSa = SpellAbilityChoiceCopier.copyCastChoices(origSa, newSa, map.map(origSa.getActivatingPlayer()));
+            if (newSa == null) {
+                throw new IllegalStateException("Cannot copy chosen modes of stack spell: " + origSa);
+            }
+            if (origSa.getChosenList() != null) {
+                CharmEffect.chainAbilities(newSa, newSa.getChosenList());
+            }
+            newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
+            newSa.setXManaCostPaid(origSa.getXManaCostPaid());
+            SpellAbilityChoiceCopier.copyTargets(origSa, newSa, map::map);
+            if (origHostCard.getCastSA() != null) {
+                if (!origSa.equals(origHostCard.getCastSA())) {
+                    throw new IllegalStateException("Cannot copy different cast state of stack spell: " + origSa);
                 }
-                newGame.getStack().add(newSa);
-                stackMap.put(origSa, newSa);
+                newCard.setCastSA(newSa);
+                Zone castFrom = origHostCard.getCastFrom();
+                if (castFrom != null) {
+                    if (castFrom.getPlayer() != null) {
+                        newCard.setCastFrom(map.map(castFrom.getPlayer()).getZone(castFrom.getZoneType()));
+                    } else if (castFrom.is(ZoneType.Stack)) {
+                        newCard.setCastFrom(newGame.getStackZone());
+                    } else {
+                        throw new IllegalStateException("Cannot map cast-from zone of stack spell: " + origSa);
+                    }
+                }
             }
+            newGame.getStack().restoreSpellForSnapshot(newSa,
+                    origGame.getStack().getSpellsCastThisTurn().contains(origSa));
+            stackMap.put(origSa, newSa);
         } 
+        newGame.getStack().restoreMaxDistinctSourcesForSnapshot(origGame.getStack().getMaxDistinctSources());
+        newGame.getAction().checkStaticAbilities(false);
+        newGame.getTriggerHandler().resetActiveTriggers();
     }
 
     /**

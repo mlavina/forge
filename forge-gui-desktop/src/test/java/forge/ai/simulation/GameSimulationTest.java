@@ -2908,6 +2908,30 @@ public class GameSimulationTest extends SimulationTest {
     }
 
     @Test
+    public void testGameCopyAfterMonarchAndInitiativeChangeHands() {
+        Game game = initAndCreateGame();
+        Player first = game.getPlayers().get(0);
+        Player second = game.getPlayers().get(1);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, first);
+        game.getAction().becomeMonarch(first, null);
+        game.getAction().becomeMonarch(second, null);
+        game.getAction().takeInitiative(first, null);
+        game.getAction().takeInitiative(second, null);
+
+        Game copy = new GameCopier(game).makeCopy();
+        Player copiedFirst = copy.getPlayer(first.getId());
+        Player copiedSecond = copy.getPlayer(second.getId());
+        AssertJUnit.assertSame(copiedSecond, copy.getMonarch());
+        AssertJUnit.assertSame(copiedSecond, copy.getHasInitiative());
+        copy.getAction().becomeMonarch(copiedFirst, null);
+        copy.getAction().takeInitiative(copiedFirst, null);
+        AssertJUnit.assertEquals(1, countCardsWithName(copy, "The Monarch", ZoneType.Command));
+        AssertJUnit.assertEquals(1, countCardsWithName(copy, "The Initiative", ZoneType.Command));
+        AssertJUnit.assertSame(second, game.getMonarch());
+        AssertJUnit.assertSame(second, game.getHasInitiative());
+    }
+
+    @Test
     public void testGameCopyPreservesCardIds() {
         Game game = initAndCreateGame();
         Player p = game.getPlayers().get(1);
