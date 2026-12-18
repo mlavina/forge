@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.List;
 
 import forge.game.Game;
+import forge.game.GameType;
 import forge.game.card.Card;
 import forge.game.card.CounterEnumType;
 import forge.game.combat.CombatUtil;
@@ -63,10 +64,10 @@ public final class MatchupPosture {
         double myLife = Math.max(0, ai.getLife());
         double oppLife = Math.max(0, opponent.getLife());
         int poisonLimit = game.getRules().getPoisonCountersToLose();
-        double myClock = Math.min(clock(oppLife, myDps),
-                clock(Math.max(0, poisonLimit - opponent.getPoisonCounters()), mine.poison));
-        double oppClock = Math.min(clock(myLife, oppDps),
-                clock(Math.max(0, poisonLimit - ai.getPoisonCounters()), theirs.poison));
+        double myClock = Math.min(mine.commanderClock, Math.min(clock(oppLife, myDps),
+                clock(Math.max(0, poisonLimit - opponent.getPoisonCounters()), mine.poison)));
+        double oppClock = Math.min(theirs.commanderClock, Math.min(clock(myLife, oppDps),
+                clock(Math.max(0, poisonLimit - ai.getPoisonCounters()), theirs.poison)));
         // Delayed triggers are not exposed by a read-only query, so even an
         // apparently unopposed attack cannot be verified as lethal here.
         boolean myLethal = false;
@@ -131,6 +132,7 @@ public final class MatchupPosture {
 
     private static final class AttackEstimate {
         double lifeDamage, poison, lifeGain, largest;
+        double commanderClock = Double.POSITIVE_INFINITY;
     }
 
     private static AttackEstimate estimate(Player attacker, Player defender) {
@@ -140,15 +142,12 @@ public final class MatchupPosture {
         AttackEstimate result = new AttackEstimate();
         for (Card card : attackers) {
             int power = Math.max(0, card.getNetCombatDamage());
-            if (power == 0 || !CombatUtil.canAttackNextTurn(card, defender)
-                    || (card.isTapped() && (card.getCounters(CounterEnumType.STUN) > 0
-                    || card.isExertedBy(attacker)
-                    || card.hasKeyword("This card doesn't untap during your next untap step.")))) {
+            if (power == 0 || !CombatUtil.canAttackNextTurn(card, defender) || staysTapped(card, attacker)) {
                 continue;
             }
             List<Card> legal = new ArrayList<>();
             for (Card blocker : blockers) {
-                if (CombatUtil.canBlock(card, blocker, true)) {
+                if (!staysTapped(blocker, defender) && CombatUtil.canBlock(card, blocker, true)) {
                     legal.add(blocker);
                 }
             }
@@ -171,6 +170,10 @@ public final class MatchupPosture {
                 }
             }
             double damage = power * (card.hasDoubleStrike() ? 2 : 1) * fraction;
+            if (card.isCommander() && countsCommanderDamage(attacker.getGame())) {
+                double remaining = Math.max(0, 21 - defender.getCommanderDamage(card.getRealCommander()));
+                result.commanderClock = Math.min(result.commanderClock, clock(remaining, damage));
+            }
             if (card.hasKeyword(Keyword.INFECT)) {
                 result.poison += damage;
             } else {
@@ -183,6 +186,20 @@ public final class MatchupPosture {
             result.largest = Math.max(result.largest, damage);
         }
         return result;
+    }
+
+    private static boolean staysTapped(Card card, Player controller) {
+        return card.isTapped() && (card.getCounters(CounterEnumType.STUN) > 0
+                || card.isExertedBy(controller)
+                || card.hasKeyword("This card doesn't untap during your next untap step."));
+    }
+
+    private static boolean countsCommanderDamage(Game game) {
+        return game.getRules().hasAppliedVariant(GameType.Commander)
+                && !game.getRules().hasAppliedVariant(GameType.Oathbreaker)
+                && !game.getRules().hasAppliedVariant(GameType.TinyLeaders)
+                && !game.getRules().hasAppliedVariant(GameType.Brawl)
+                && !game.getRules().hasAppliedVariant(GameType.DuelCommander);
     }
 
     private static int handSize(Player player) {

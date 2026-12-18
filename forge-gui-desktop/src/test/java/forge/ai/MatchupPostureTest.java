@@ -4,6 +4,7 @@ import org.testng.Assert;
 import org.testng.annotations.Test;
 
 import forge.game.Game;
+import forge.game.GameType;
 import forge.game.card.Card;
 import forge.game.card.CounterEnumType;
 import forge.game.player.Player;
@@ -72,6 +73,21 @@ public class MatchupPostureTest extends AITest {
     }
 
     @Test
+    public void stunLockedBlockerDoesNotReduceTheNextAttack() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        ai.setTeam(0);
+        opp.setTeam(1);
+        addCard("Grizzly Bears", ai);
+        Card blocker = addCard("Grizzly Bears", opp);
+        blocker.setTapped(true);
+        Assert.assertTrue(MatchupPosture.forOpponent(game, ai, opp).myRepeatableDps < 2);
+        blocker.setCounters(CounterEnumType.STUN, 1);
+        Assert.assertEquals(MatchupPosture.forOpponent(game, ai, opp).myRepeatableDps, 2.0);
+    }
+
+    @Test
     public void poisonClockUsesConfiguredLossThreshold() {
         Game game = initAndCreateGame();
         Player ai = game.getPlayers().get(1);
@@ -83,6 +99,36 @@ public class MatchupPostureTest extends AITest {
         MatchupPosture p = MatchupPosture.forOpponent(game, ai, opp);
         Assert.assertEquals(p.myClockTurns, 2.0);
         Assert.assertEquals(p.myRepeatableDps, 0.0);
+    }
+
+    @Test
+    public void commanderDamageUsesEachCommandersOwnClock() {
+        Game game = initAndCreateGame();
+        game.getRules().addAppliedVariant(GameType.Commander);
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        ai.setTeam(0);
+        opp.setTeam(1);
+        ai.setLife(40, null);
+        opp.setLife(40, null);
+        Card first = addCard("Grizzly Bears", ai);
+        first.setCommander(true);
+        Card second = addCard("Hill Giant", ai);
+        second.setCommander(true);
+        opp.addCommanderDamage(first, 18);
+        opp.addCommanderDamage(second, 12);
+        Card opposingCommander = addCard("Air Elemental", opp);
+        opposingCommander.setCommander(true);
+        ai.addCommanderDamage(opposingCommander, 17);
+
+        MatchupPosture posture = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(posture.myClockTurns, 1.5);
+        Assert.assertEquals(posture.oppClockTurns, 1.0);
+
+        game.getRules().addAppliedVariant(GameType.Brawl);
+        MatchupPosture brawl = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertTrue(brawl.myClockTurns > posture.myClockTurns);
+        Assert.assertTrue(brawl.oppClockTurns > posture.oppClockTurns);
     }
 
     @Test

@@ -15,6 +15,7 @@ import forge.game.ability.effects.CounterEffect;
 import forge.game.card.Card;
 import forge.game.card.CardCollectionView;
 import forge.game.card.CardPredicates;
+import forge.game.combat.CombatUtil;
 import forge.game.cost.Cost;
 import forge.game.mana.ManaCostBeingPaid;
 import forge.game.cost.CostDiscard;
@@ -248,14 +249,16 @@ public class CounterAi extends SpellAbilityAi {
             }
         }
 
-        if (dontCounter && tgtSA != null && tgtSA.getApi() == ApiType.Destroy && tgtSA.getTargets() != null
+        if (dontCounter && tgtSA != null && removesTargetedPermanent(tgtSA) && tgtSA.getTargets() != null
                 && tgtSA.getActivatingPlayer() != null && tgtSA.getActivatingPlayer().isOpponentOf(ai)
                 && AiProfileUtil.getBoolProperty(ai, AiProps.MATCHUP_POSTURE)) {
             final MatchupPosture posture = MatchupPosture.forOpponent(game, ai, tgtSA.getActivatingPlayer());
             if (posture.protectClockPriority > 0.1) {
                 for (final Card target : tgtSA.getTargets().getTargetCards()) {
-                    if (ai.equals(target.getController()) && target.isCreature() && target.canBeDestroyed()
-                            && target.getNetPower() >= posture.myRepeatableDps * 0.5) {
+                    if (ai.equals(target.getController()) && target.isCreature()
+                            && (tgtSA.getApi() != ApiType.Destroy || target.canBeDestroyed())
+                            && CombatUtil.canAttackNextTurn(target, tgtSA.getActivatingPlayer())
+                            && target.getNetCombatDamage() >= posture.myRepeatableDps * 0.5) {
                         dontCounter = false;
                         break;
                     }
@@ -268,6 +271,26 @@ public class CounterAi extends SpellAbilityAi {
         }
 
         return new AiAbilityDecision(100, AiPlayDecision.WillPlay);
+    }
+
+    private static boolean removesTargetedPermanent(final SpellAbility sa) {
+        if (sa.getApi() == ApiType.Destroy) {
+            return true;
+        }
+        if (sa.getApi() != ApiType.ChangeZone || !"Battlefield".equals(sa.getParam("Origin"))) {
+            return false;
+        }
+        final String destination = sa.getParam("Destination");
+        if (!"Exile".equals(destination) && !"Hand".equals(destination)
+                && !"Graveyard".equals(destination) && !"Library".equals(destination)) {
+            return false;
+        }
+        for (SpellAbility sub = sa.getSubAbility(); sub != null; sub = sub.getSubAbility()) {
+            if (sub.getApi() == ApiType.ChangeZone || sub.getApi() == ApiType.DelayedTrigger) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
