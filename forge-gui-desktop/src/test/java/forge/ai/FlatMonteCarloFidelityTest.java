@@ -123,6 +123,14 @@ public class FlatMonteCarloFidelityTest extends AITest {
 
         final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
         AssertJUnit.assertEquals("both spells are in the copy", 2, copy.getStack().size());
+        AssertJUnit.assertEquals("copying must not count an already cast spell again",
+                ai.getSpellsCastThisTurn(), copy.getPlayer(ai.getId()).getSpellsCastThisTurn());
+        AssertJUnit.assertEquals("the opponent's cast count must also be preserved",
+                opp.getSpellsCastThisTurn(), copy.getPlayer(opp.getId()).getSpellsCastThisTurn());
+        AssertJUnit.assertEquals("restoring the stack must not recast the AI's spell",
+                ai.getSpellsCastThisGame(), copy.getPlayer(ai.getId()).getSpellsCastThisGame());
+        AssertJUnit.assertEquals("the maximum number of stack sources is preserved",
+                game.getStack().getMaxDistinctSources(), copy.getStack().getMaxDistinctSources());
         AssertJUnit.assertEquals("the counterspell is on top, as in the real game", "Counterspell",
                 copy.getStack().peekAbility().getHostCard().getName());
         AssertJUnit.assertEquals(1, copy.getStack().peekAbility().getTargets().size());
@@ -147,6 +155,28 @@ public class FlatMonteCarloFidelityTest extends AITest {
         copy.getStack().resolveStack();
         AssertJUnit.assertEquals("copied Fireball deals its announced damage", 15, copy.getPlayer(opp.getId()).getLife());
         AssertJUnit.assertEquals("the original game is unchanged", 20, opp.getLife());
+    }
+
+    @Test
+    public void copyingAStackSpellDoesNotFireNewCastTriggers() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        final Card fireball = addCardToZone("Fireball", ai, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility cast = fireball.getFirstSpellAbility();
+        cast.setActivatingPlayer(ai);
+        cast.setXManaCostPaid(1);
+        cast.setHostCard(game.getAction().moveToStack(fireball, cast));
+        cast.getTargets().add(opp);
+        game.getStack().add(cast);
+        addCard("Firebrand Archer", ai);
+        game.getAction().checkStateEffects(true);
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals(1, copy.getStack().size());
+        AssertJUnit.assertEquals(0, copy.getTriggerHandler().getWaitingTriggerCount());
+        copy.getStack().resolveStack();
+        AssertJUnit.assertEquals("only Fireball deals damage", 19, copy.getPlayer(opp.getId()).getLife());
     }
 
     @Test

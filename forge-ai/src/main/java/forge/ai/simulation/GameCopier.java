@@ -279,9 +279,13 @@ public class GameCopier {
             newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
             newSa.setXManaCostPaid(origSa.getXManaCostPaid());
             SpellAbilityChoiceCopier.copyTargets(origSa, newSa, map::map);
-            newGame.getStack().add(newSa);
+            newGame.getStack().restoreSpellForSnapshot(newSa,
+                    origGame.getStack().getSpellsCastThisTurn().contains(origSa));
             stackMap.put(origSa, newSa);
         } 
+        newGame.getStack().restoreMaxDistinctSourcesForSnapshot(origGame.getStack().getMaxDistinctSources());
+        newGame.getAction().checkStaticAbilities(false);
+        newGame.getTriggerHandler().resetActiveTriggers();
     }
 
     /**
