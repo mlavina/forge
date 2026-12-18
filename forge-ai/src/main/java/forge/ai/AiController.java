@@ -3089,7 +3089,7 @@ public class AiController {
         if (cfg == null) { // out of budget
             return approved.isEmpty() ? null : approved.get(0); // out of budget
         }
-        if (mode == FlatMonteCarloPicker.Mode.MAIN && extras.isEmpty() && approved.size() < 2
+        if (mode == FlatMonteCarloPicker.Mode.MAIN && extras.isEmpty() && approved.size() < 2 && cfg.targetVariants <= 0
                 && !FlatMonteCarloPicker.isHoldPossible(player)) {
             return approved.get(0); // nothing to compare
         }
@@ -3170,7 +3170,8 @@ public class AiController {
                 // said yes a moment ago when they approved this play, and the rollouts confirmed it: Monte Carlo's
                 // verdict stands, aimed where it was (a single target, still legal) if the play aims at all.
                 final boolean aimOk = !sa.usesTargeting()
-                        || (result.target == null && approvedTargets == 1 && FlatMonteCarloPicker.applyTarget(sa, approvedTarget));
+                        || (result.target != null ? FlatMonteCarloPicker.applyTarget(sa, result.target)
+                                : approvedTargets == 1 && FlatMonteCarloPicker.applyTarget(sa, approvedTarget));
                 if (aimOk && isStillCastable(sa) && guardProblem(sa, null, saveCantrips) == null) {
                     return sa;
                 }
