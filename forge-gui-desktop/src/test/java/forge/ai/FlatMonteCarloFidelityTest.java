@@ -131,6 +131,25 @@ public class FlatMonteCarloFidelityTest extends AITest {
     }
 
     @Test
+    public void copyOfTheStackPreservesAnnouncedX() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        final Card fireball = addCardToZone("Fireball", ai, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility cast = fireball.getFirstSpellAbility();
+        cast.setActivatingPlayer(ai);
+        cast.setXManaCostPaid(5);
+        cast.setHostCard(game.getAction().moveToStack(fireball, cast));
+        cast.getTargets().add(opp);
+        game.getStack().add(cast);
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        copy.getStack().resolveStack();
+        AssertJUnit.assertEquals("copied Fireball deals its announced damage", 15, copy.getPlayer(opp.getId()).getLife());
+        AssertJUnit.assertEquals("the original game is unchanged", 20, opp.getLife());
+    }
+
+    @Test
     public void copyDoesNotSilentlyDiscardAnActivatedAbilityOnTheStack() {
         final Game game = initAndCreateGame();
         final Player ai = game.getPlayers().get(1);

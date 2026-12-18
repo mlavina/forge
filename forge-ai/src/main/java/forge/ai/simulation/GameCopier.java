@@ -269,6 +269,7 @@ public class GameCopier {
                 throw new IllegalStateException("Cannot copy stack spell: " + origSa);
             }
             newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
+            newSa.setXManaCostPaid(origSa.getXManaCostPaid());
             SpellAbilityChoiceCopier.copyTargets(origSa, newSa, map::map);
             newGame.getStack().add(newSa);
             stackMap.put(origSa, newSa);
