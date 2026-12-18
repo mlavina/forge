@@ -3,14 +3,18 @@ package forge.ai;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import forge.game.Game;
+import forge.game.GameEntity;
 import forge.game.GameType;
 import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.card.CounterEnumType;
+import forge.game.combat.AttackConstraints;
 import forge.game.combat.CombatUtil;
 import forge.game.cost.CostPart;
 import forge.game.cost.CostSacrifice;
@@ -165,7 +169,6 @@ public final class MatchupPosture {
                 || game.getPhaseHandler().getPhase() != PhaseType.COMBAT_DECLARE_ATTACKERS
                 || game.getCombat() == null || !game.getCombat().getAttackers().isEmpty()
                 || !game.getStack().isEmpty() || game.getTriggerHandler().hasPendingOrDelayedTriggers()
-                || attacker.getCreaturesInPlay().size() != 1
                 || defender.getLife() <= 0 || !defender.canLoseLife()) {
             return false;
         }
@@ -178,12 +181,19 @@ public final class MatchupPosture {
                 return false;
             }
         }
-        Card creature = attacker.getCreaturesInPlay().get(0);
-        if (!creature.getKeywords().isEmpty() || !CombatUtil.canAttack(creature, defender)
-                || creature.getNetCombatDamage() < defender.getLife()) {
-            return false;
+        long unopposedDamage = 0;
+        Map<Card, GameEntity> attack = new HashMap<>();
+        for (Card creature : attacker.getCreaturesInPlay()) {
+            if (!creature.getKeywords().isEmpty() || !CombatUtil.canAttack(creature, defender)
+                    || CombatUtil.getAttackCost(game, creature, defender) != null
+                    || defender.getCreaturesInPlay().stream().anyMatch(blocker -> CombatUtil.canBlock(creature, blocker))) {
+                continue;
+            }
+            unopposedDamage += Math.max(0, creature.getNetCombatDamage());
+            attack.put(creature, defender);
         }
-        return defender.getCreaturesInPlay().stream().noneMatch(blocker -> CombatUtil.canBlock(creature, blocker));
+        return unopposedDamage >= defender.getLife()
+                && new AttackConstraints(game.getCombat()).countViolations(attack) == 0;
     }
 
     private static final class AttackEstimate {

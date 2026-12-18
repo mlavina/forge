@@ -108,6 +108,27 @@ public class MatchupPostureTest extends AITest {
     }
 
     @Test
+    public void verifiesCombinedUnopposedAttackersOnlyWhenReady() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        Card first = addCard("Grizzly Bears", ai);
+        Card second = addCard("Grizzly Bears", ai);
+        first.setSickness(false);
+        second.setSickness(false);
+        opp.setLife(4, null);
+        game.getPhaseHandler().devModeSet(PhaseType.COMBAT_DECLARE_ATTACKERS, ai);
+        game.getPhaseHandler().setCombat(new Combat(ai));
+
+        Assert.assertTrue(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+        second.setSickness(true);
+        Assert.assertFalse(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+        second.setSickness(false);
+        addCard("Grizzly Bears", opp).setSickness(false);
+        Assert.assertFalse(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+    }
+
+    @Test
     public void visibleEffectsAndDelayedTriggersPreventLethalProof() {
         Game game = initAndCreateGame();
         Player ai = game.getPlayers().get(1);
