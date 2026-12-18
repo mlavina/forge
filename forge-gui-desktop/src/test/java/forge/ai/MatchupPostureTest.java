@@ -88,6 +88,46 @@ public class MatchupPostureTest extends AITest {
     }
 
     @Test
+    public void repeatablePingCompetesWithAttackingForTheSameCreature() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        Card pinger = addCard("Prodigal Sorcerer", ai);
+        addCard("Grizzly Bears", opp);
+        SpellAbility ability = pinger.getAllSpellAbilities().stream()
+                .filter(SpellAbility::isActivatedAbility).findFirst().get();
+        Player activator = ability.getActivatingPlayer();
+        int targets = ability.getTargets().size();
+
+        Assert.assertEquals(MatchupPosture.forOpponent(game, ai, opp).myRepeatableDps, 1.0, 0.0001);
+        addCard("Fencing Ace", ai);
+        MatchupPosture posture = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(posture.myRepeatableDps, 1.3, 0.0001);
+        Assert.assertSame(ability.getActivatingPlayer(), activator);
+        Assert.assertEquals(ability.getTargets().size(), targets);
+
+        pinger.setTapped(true);
+        pinger.setCounters(CounterEnumType.STUN, 1);
+        Assert.assertEquals(MatchupPosture.forOpponent(game, ai, opp).myRepeatableDps, 0.3, 0.0001);
+    }
+
+    @Test
+    public void publicNoncreaturePingCountsButSacrificeAndRestrictionsDoNot() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        addCard("Staff of Nin", opp);
+        addCard("Mogg Fanatic", opp);
+        addCard("Grizzly Bears", ai);
+        MatchupPosture posture = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(posture.oppRepeatableDps, 1.15, 0.0001);
+
+        addCard("Leyline of Sanctity", ai);
+        game.getAction().checkStateEffects(true);
+        Assert.assertEquals(MatchupPosture.forOpponent(game, ai, opp).oppRepeatableDps, 0.15, 0.0001);
+    }
+
+    @Test
     public void poisonClockUsesConfiguredLossThreshold() {
         Game game = initAndCreateGame();
         Player ai = game.getPlayers().get(1);

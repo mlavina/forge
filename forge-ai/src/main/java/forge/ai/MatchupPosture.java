@@ -1,16 +1,22 @@
 package forge.ai;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 
 import forge.game.Game;
 import forge.game.GameType;
+import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.card.CounterEnumType;
 import forge.game.combat.CombatUtil;
+import forge.game.cost.CostTap;
 import forge.game.keyword.Keyword;
 import forge.game.player.Player;
+import forge.game.spellability.SpellAbility;
+import forge.game.staticability.StaticAbilityMode;
 import forge.game.zone.ZoneType;
 
 /**
@@ -57,8 +63,9 @@ public final class MatchupPosture {
                 || !ai.isInGame() || !opponent.isInGame() || !ai.isOpponentOf(opponent)) {
             return neutral();
         }
-        AttackEstimate mine = estimate(ai, opponent);
-        AttackEstimate theirs = estimate(opponent, ai);
+        boolean canPing = !hasTargetingRestriction(game);
+        AttackEstimate mine = estimate(ai, opponent, canPing);
+        AttackEstimate theirs = estimate(opponent, ai, canPing);
         double myDps = Math.max(0, mine.lifeDamage - theirs.lifeGain);
         double oppDps = Math.max(0, theirs.lifeDamage - mine.lifeGain);
         double myLife = Math.max(0, ai.getLife());
@@ -135,30 +142,32 @@ public final class MatchupPosture {
         double commanderClock = Double.POSITIVE_INFINITY;
     }
 
-    private static AttackEstimate estimate(Player attacker, Player defender) {
+    private static AttackEstimate estimate(Player attacker, Player defender, boolean canPing) {
         List<Card> attackers = new ArrayList<>(attacker.getCreaturesInPlay());
         attackers.sort(Comparator.comparingInt(Card::getNetCombatDamage).reversed());
         List<Card> blockers = new ArrayList<>(defender.getCreaturesInPlay());
         AttackEstimate result = new AttackEstimate();
         for (Card card : attackers) {
             int power = Math.max(0, card.getNetCombatDamage());
-            if (power == 0 || !CombatUtil.canAttackNextTurn(card, defender) || staysTapped(card, attacker)) {
+            if (card.isPhasedOut() || staysTapped(card, attacker)) {
                 continue;
             }
+            double ping = canPing ? repeatablePing(card) : 0;
+            boolean canAttack = power > 0 && CombatUtil.canAttackNextTurn(card, defender);
             List<Card> legal = new ArrayList<>();
-            for (Card blocker : blockers) {
-                if (!staysTapped(blocker, defender) && CombatUtil.canBlock(card, blocker, true)) {
-                    legal.add(blocker);
+            if (canAttack) {
+                for (Card blocker : blockers) {
+                    if (!staysTapped(blocker, defender) && CombatUtil.canBlock(card, blocker, true)) {
+                        legal.add(blocker);
+                    }
                 }
             }
-            double fraction = 1;
+            double fraction = canAttack ? 1 : 0;
+            int needed = 0;
             if (!legal.isEmpty() && legal.size() >= CombatUtil.getMinNumBlockersForAttacker(card, defender)) {
                 legal.sort(Comparator.comparingInt(Card::getNetToughness).reversed());
                 Card blocker = legal.get(0);
-                int needed = Math.max(1, CombatUtil.getMinNumBlockersForAttacker(card, defender));
-                for (int i = 0; i < needed; i++) {
-                    blockers.remove(legal.get(i));
-                }
+                needed = Math.max(1, CombatUtil.getMinNumBlockersForAttacker(card, defender));
                 if (card.hasKeyword(Keyword.TRAMPLE)) {
                     fraction = Math.max(0.5, (power - Math.max(0, blocker.getNetToughness())) / (double) power);
                 } else if (power >= blocker.getNetToughness()
@@ -170,7 +179,15 @@ public final class MatchupPosture {
                 }
             }
             double damage = power * (card.hasDoubleStrike() ? 2 : 1) * fraction;
-            if (card.isCommander() && countsCommanderDamage(attacker.getGame())) {
+            boolean usePing = ping > damage;
+            if (usePing) {
+                damage = ping;
+            } else {
+                for (int i = 0; i < needed; i++) {
+                    blockers.remove(legal.get(i));
+                }
+            }
+            if (!usePing && card.isCommander() && countsCommanderDamage(attacker.getGame())) {
                 double remaining = Math.max(0, 21 - defender.getCommanderDamage(card.getRealCommander()));
                 result.commanderClock = Math.min(result.commanderClock, clock(remaining, damage));
             }
@@ -179,13 +196,70 @@ public final class MatchupPosture {
             } else {
                 result.lifeDamage += damage;
             }
-            result.poison += card.getKeywordMagnitude(Keyword.TOXIC) * fraction;
+            if (!usePing) {
+                result.poison += card.getKeywordMagnitude(Keyword.TOXIC) * fraction;
+            }
             if (card.hasKeyword(Keyword.LIFELINK)) {
                 result.lifeGain += damage;
             }
             result.largest = Math.max(result.largest, damage);
         }
+        if (canPing) {
+            for (Card card : attacker.getCardsIn(ZoneType.Battlefield)) {
+                if (!card.isCreature() && !card.isPhasedOut() && !staysTapped(card, attacker)) {
+                    double damage = repeatablePing(card);
+                    if (card.hasKeyword(Keyword.INFECT)) {
+                        result.poison += damage;
+                    } else {
+                        result.lifeDamage += damage;
+                    }
+                    if (card.hasKeyword(Keyword.LIFELINK)) {
+                        result.lifeGain += damage;
+                    }
+                    result.largest = Math.max(result.largest, damage);
+                }
+            }
+        }
         return result;
+    }
+
+    private static final Set<String> SIMPLE_PING_PARAMS = Set.of(
+            "AB", "Cost", "ValidTgts", "NumDmg", "TgtPrompt", "SpellDescription");
+
+    // Restrict the forecast to unconditional, fixed-damage tap abilities. In
+    // particular, sacrificing the source or a conditional ability is not repeatable.
+    private static double repeatablePing(Card card) {
+        double best = 0;
+        for (SpellAbility ability : card.getSpellAbilities()) {
+            if (!ability.isActivatedAbility() || ability.getApi() != ApiType.DealDamage
+                    || ability.getPayCosts() == null || !ability.getPayCosts().hasTapCost()
+                    || ability.getPayCosts().getCostParts().size() != 1
+                    || !(ability.getPayCosts().getCostParts().get(0) instanceof CostTap)
+                    || !SIMPLE_PING_PARAMS.containsAll(ability.getMapParams().keySet())
+                    || ability.getSubAbility() != null) {
+                continue;
+            }
+            if (ability.getTargetRestrictions() == null
+                    || Arrays.stream(ability.getTargetRestrictions().getValidTgts())
+                            .noneMatch(target -> target.equals("Any") || target.equals("Player") || target.equals("Opponent"))) {
+                continue;
+            }
+            String amount = ability.getParamOrDefault("NumDmg", "");
+            if (amount.matches("[1-9][0-9]{0,2}")) {
+                best = Math.max(best, Integer.parseInt(amount));
+            }
+        }
+        return best;
+    }
+
+    private static boolean hasTargetingRestriction(Game game) {
+        for (Card card : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+            if (!card.isFaceDown() && card.getStaticAbilities().stream()
+                    .anyMatch(a -> a.getMode().contains(StaticAbilityMode.CantTarget) && a.zonesCheck())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean staysTapped(Card card, Player controller) {
