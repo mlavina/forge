@@ -144,6 +144,10 @@ jobs:
           "$tools/aapt" dump badging upload/forge-android-test-signed-aligned.apk | grep "package: name='forge.app.dev'"
           cp forge-gui-android/target/{assets.zip,cardsfolder.zip,assets.manifest.gz} upload/
           cp forge-gui-android/target/classes/assets/build.txt upload/build.txt
+          if ! cmp -s upload/build.txt <(unzip -p upload/forge-android-test-signed-aligned.apk assets/build.txt); then
+            echo '::error::Published build timestamp does not match the APK.'
+            exit 1
+          fi
           printf 'test' > upload/version.txt
       - name: Publish test release
         if: ${{ !inputs.validation_only }}
@@ -159,4 +163,7 @@ jobs:
           fi
           gh release upload android-test --repo "$GITHUB_REPOSITORY" --clobber \
             upload/forge-android-test-signed-aligned.apk upload/assets.zip upload/cardsfolder.zip \
-            upload/assets.manifest.gz upload/version.txt upload/build.txt
+            upload/assets.manifest.gz upload/version.txt
+          gh release upload android-test --repo "$GITHUB_REPOSITORY" --clobber upload/build.txt
+          gh release edit android-test --repo "$GITHUB_REPOSITORY" \
+            --title "Android test build ($(cat upload/build.txt) UTC, $(git rev-parse --short=12 HEAD))"
