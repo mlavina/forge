@@ -1059,6 +1059,12 @@ public final class FlatMonteCarloPicker {
                 }
             } else if (targeting != null) {
                 target = hostileTarget(player, sa);
+                if (target == null) {
+                    target = forge.ai.LandSearchRamp.target(player, sa);
+                    if (target != null && !applyTarget(sa, target)) {
+                        target = null;
+                    }
+                }
                 if (target == null && grantsBlockingKeyword(targeting)) {
                     target = keywordGrantTarget(player, sa); // flying for the blocker, menace for the attacker: the creature it is for
                     if (target == null) {
@@ -1092,6 +1098,11 @@ public final class FlatMonteCarloPicker {
             }
             cands.add(new Candidate(sa, target, true));
             extrasLeft--;
+            final Card rampTarget = forge.ai.LandSearchRamp.target(player, sa);
+            if (extrasLeft > 0 && rampTarget != null && !rampTarget.equals(target)) {
+                cands.add(new Candidate(sa, rampTarget, true));
+                extrasLeft--;
+            }
         }
         FlatMonteCarloStats.noteExtraCandidates(cfg.extraCandidates - extrasLeft);
         return cands;
@@ -1670,9 +1681,15 @@ public final class FlatMonteCarloPicker {
         sa.setActivatingPlayer(player);
         final List<GameEntity> candidates = new ArrayList<>(tr.getAllCandidates(ts));
         final List<GameEntity> usable = new ArrayList<>();
+        final Card selfRamp = forge.ai.LandSearchRamp.target(player, sa);
+        if (selfRamp != null && !selfRamp.equals(current)) {
+            result.add(selfRamp);
+        }
         for (final GameEntity e : candidates) {
             // never offer the legend the AI already has working as a target to bring back: the legend rule ends it
-            if (e != current && wantsOwn == isOwnSide(player, e) && !ComboGuard.wouldBreakLegendRule(player, ts, e)) {
+            if (e != current && (wantsOwn == isOwnSide(player, e)
+                    || selfRamp != null && current.equals(selfRamp) && Boolean.FALSE.equals(isOwnSide(player, e)))
+                    && !ComboGuard.wouldBreakLegendRule(player, ts, e)) {
                 usable.add(e);
             }
         }

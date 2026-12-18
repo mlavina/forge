@@ -177,6 +177,26 @@ public class DestroyAi extends SpellAbilityAi {
                 return new AiAbilityDecision(100, AiPlayDecision.WillPlay);
             }
 
+            final Card rampTarget = LandSearchRamp.target(ai, sa);
+            if (rampTarget != null) {
+                CardCollection opposing = CardLists.getTargetableCards(ai.getOpponents().getCardsIn(ZoneType.Battlefield), sa);
+                opposing = ComputerUtil.filterAITgts(sa, ai, opposing, true);
+                opposing = CardLists.getNotKeyword(CardLists.getType(opposing, "Land"), Keyword.INDESTRUCTIBLE);
+                if (!playReusable(ai, sa)) {
+                    opposing = CardLists.filter(opposing, DestroyAi::staysToBeDestroyed);
+                }
+                if (!noRegen) {
+                    opposing = CardLists.filter(opposing, c -> c.getShieldCount() == 0 && !ComputerUtil.canRegenerate(ai, c));
+                }
+                final Card dangerousLand = ComputerUtilCard.getBestLandToRemoveAI(ai, opposing, sa);
+                final int priority = dangerousLand == null ? 0
+                        : ComputerUtilCard.evaluateLandRemovalPriority(ai, dangerousLand, sa);
+                if (priority < (ai.getLandsInPlay().size() < 7 ? 160 : 60)) {
+                    sa.getTargets().add(rampTarget);
+                    return new AiAbilityDecision(100, AiPlayDecision.WillPlay);
+                }
+            }
+
             // AI doesn't destroy own cards if it isn't defined in AI logic
             list = CardLists.getTargetableCards(ai.getOpponents().getCardsIn(ZoneType.Battlefield), sa);
 
