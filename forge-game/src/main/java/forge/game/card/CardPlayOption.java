@@ -3,6 +3,7 @@ package forge.game.card;
 import forge.card.MagicColor;
 import forge.game.ability.AbilityUtils;
 import forge.game.cost.Cost;
+import forge.game.IEntityMap;
 import forge.game.mana.ManaConversionMatrix;
 import forge.game.player.Player;
 import forge.game.player.PlayerCollection;
@@ -41,6 +42,15 @@ public final class CardPlayOption {
 
     public PlayerCollection getPlayers() {
         return players;
+    }
+
+    public CardPlayOption copyForSnapshot(final IEntityMap map) {
+        final PlayerCollection copiedPlayers = new PlayerCollection();
+        for (Player player : players) {
+            copiedPlayers.add(map.map(player));
+        }
+        return new CardPlayOption(copiedPlayers, sta.copyForSnapshot(map), payManaCost,
+                altManaCost == null ? null : altManaCost.copyForSnapshot(), withFlash, grantsZonePermissions);
     }
 
     public boolean appliesTo(final Player player) {

@@ -30,6 +30,7 @@ import forge.game.Game;
 import forge.game.GameEntity;
 import forge.game.GameStage;
 import forge.game.IIdentifiable;
+import forge.game.IEntityMap;
 import forge.game.ability.AbilityFactory;
 import forge.game.ability.AbilityUtils;
 import forge.game.card.Card;
@@ -61,7 +62,7 @@ public class StaticAbility extends CardTraitBase implements IIdentifiable, Clone
     private Set<StaticAbilityMode> modes;
     private Set<StaticAbilityLayer> layers;
     private CardCollectionView ignoreEffectCards = new CardCollection();
-    private final List<Player> ignoreEffectPlayers = Lists.newArrayList();
+    private List<Player> ignoreEffectPlayers = Lists.newArrayList();
     private int mayPlayTurn = 0;
 
     private SpellAbility payingTrigSA;
@@ -594,6 +595,18 @@ public class StaticAbility extends CardTraitBase implements IIdentifiable, Clone
         if (payingTrigSA != null) {
             payingTrigSA.setHostCard(host);
         }
+    }
+
+    public final StaticAbility copyForSnapshot(final IEntityMap map) {
+        if (getKeyword() != null) {
+            throw new IllegalStateException("Cannot snapshot keyword-granted static provenance: " + this);
+        }
+        final StaticAbility result = copy(map.map(getHostCard()), true, true);
+        copySnapshotState(result, map);
+        result.ignoreEffectCards = map.mapCollection(ignoreEffectCards);
+        result.ignoreEffectPlayers = map.mapList(ignoreEffectPlayers);
+        result.view = null;
+        return result;
     }
 
     public final StaticAbility copy(Card newHost, boolean lki) {
