@@ -17,4 +17,14 @@ public class FlatMonteCarloBenchmarkTest {
         }
         AssertJUnit.assertEquals(124, FlatMonteCarloBenchmark.assignment(8, 123, true).seed);
     }
+
+    @Test
+    public void missingDeckIsReportedBeforeStartingAGame() {
+        try {
+            FlatMonteCarloBenchmark.loadDeck("not-a-benchmark-deck.dck");
+            AssertJUnit.fail("missing decks must fail explicitly");
+        } catch (IllegalArgumentException expected) {
+            AssertJUnit.assertTrue(expected.getMessage().contains("not-a-benchmark-deck.dck"));
+        }
+    }
 }

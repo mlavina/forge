@@ -96,6 +96,18 @@ public class FlatMonteCarloBenchmark extends AITest {
         return new Assignment(game, seed0, paired);
     }
 
+    static Deck loadDeck(final String path) {
+        final File file = new File(path);
+        if (!file.isFile()) {
+            throw new IllegalArgumentException("Benchmark deck file does not exist: " + file.getAbsolutePath());
+        }
+        final Deck deck = DeckSerializer.fromFile(file);
+        if (deck == null) {
+            throw new IllegalArgumentException("Could not load benchmark deck: " + file.getAbsolutePath());
+        }
+        return deck;
+    }
+
     private static Arm arm(final String name) {
         switch (name) {
             case "H":
@@ -233,8 +245,8 @@ public class FlatMonteCarloBenchmark extends AITest {
             System.out.println("CONFIG arms=" + armA.label + "," + armB.label + " games=" + games
                     + " seed=" + seed0 + " paired=" + paired + " timeout=" + timeout);
             for (int d = 0; d + 1 < deckFiles.length; d += 2) {
-                final Deck deckA = DeckSerializer.fromFile(new File(deckFiles[d].trim()));
-                final Deck deckB = DeckSerializer.fromFile(new File(deckFiles[d + 1].trim()));
+                final Deck deckA = loadDeck(deckFiles[d].trim());
+                final Deck deckB = loadDeck(deckFiles[d + 1].trim());
                 FlatMonteCarloStats.reset();
                 int winsA = 0;
                 int winsB = 0;
