@@ -271,6 +271,28 @@ public class FlatMonteCarloSpecialActionTest extends AITest {
     }
 
     @Test
+    public void aCopyDoesNotBounceAnOwnCreatureToAvoidRepeatingAnOpponentTarget() {
+        setUp();
+        final Card giant = addCardToZone("Hill Giant", game.getPlayers().get(0), ZoneType.Battlefield);
+        addCardToZone("Grizzly Bears", ai, ZoneType.Battlefield);
+        final SpellAbility original = aimedOnTheStack("Unsummon", ai, giant);
+        final SpellAbility copy = copyAimedAt(original, giant);
+        AssertJUnit.assertFalse(CopyTargets.awayFromTheOthers(ai, copy));
+        AssertJUnit.assertEquals(giant, copy.getTargets().getFirstTargetedCard());
+    }
+
+    @Test
+    public void aCopyDoesNotBounceAnOpponentToAvoidRepeatingAnOwnTarget() {
+        setUp();
+        final Card giant = addCardToZone("Hill Giant", ai, ZoneType.Battlefield);
+        addCardToZone("Grizzly Bears", game.getPlayers().get(0), ZoneType.Battlefield);
+        final SpellAbility original = aimedOnTheStack("Unsummon", ai, giant);
+        final SpellAbility copy = copyAimedAt(original, giant);
+        AssertJUnit.assertFalse(CopyTargets.awayFromTheOthers(ai, copy));
+        AssertJUnit.assertEquals(giant, copy.getTargets().getFirstTargetedCard());
+    }
+
+    @Test
     public void aCopyOfBurnStaysOnTheTargetBecauseDamageAdds() {
         setUp();
         final Card giant = addCardToZone("Hill Giant", game.getPlayers().get(0), ZoneType.Battlefield);

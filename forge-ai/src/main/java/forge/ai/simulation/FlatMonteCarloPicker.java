@@ -15,6 +15,7 @@ import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.TargetRestrictions;
+import forge.game.staticability.StaticAbilityMustTarget;
 import forge.game.trigger.Trigger;
 import forge.game.trigger.TriggerType;
 import forge.game.zone.MagicStack;
@@ -47,7 +48,7 @@ import java.util.function.Predicate;
  * devices: the number of samples simply shrinks with the speed of the device.
  * <p>
  * This is deliberately not a tree search (see {@link SpellAbilityPicker} for that): it only chooses between
- * plays the heuristics already approve of, and only looks as far as the end of the AI's own turn.
+ * a bounded set of approved and discovered plays, including legal cross-side target alternatives.
  */
 public final class FlatMonteCarloPicker {
     /** Print one line per decision to stderr; start the JVM with -Dforge.flatmc.debug=true. */
@@ -623,7 +624,8 @@ public final class FlatMonteCarloPicker {
                 }
                 final long t0 = System.nanoTime();
                 final Candidate cand = cands.get(c);
-                final boolean stillWanted = cand.isHold() || cand.extra || revalidate == null || revalidate.test(cand.sa);
+                final boolean stillWanted = cand.isHold() || cand.extra || cand.target != null
+                        || revalidate == null || revalidate.test(cand.sa);
                 final boolean aimed = stillWanted && (cand.target == null || applyTarget(cand.sa, cand.target));
                 final Long value = !aimed ? null : rollout(player, cand, seed, rcfg, playoutPlays, mode);
                 maxRolloutNanos = Math.max(maxRolloutNanos, System.nanoTime() - t0);
@@ -646,7 +648,8 @@ public final class FlatMonteCarloPicker {
                         int confirmed = 1;
                         while (confirmed < WIN_CONFIRM_SAMPLES && System.nanoTime() + maxRolloutNanos <= hardDeadline) {
                             AITimeoutTracker.check();
-                            final boolean wanted = cand.extra || revalidate == null || revalidate.test(cand.sa);
+                            final boolean wanted = cand.extra || cand.target != null
+                                    || revalidate == null || revalidate.test(cand.sa);
                             if (!wanted || cand.target != null && !applyTarget(cand.sa, cand.target)) {
                                 break;
                             }
@@ -970,7 +973,7 @@ public final class FlatMonteCarloPicker {
             if (revalidate != null && !revalidate.test(sa)) {
                 continue; // the heuristics have set the target up again, or no longer want the play
             }
-            for (final GameObject target : alternativeTargets(player, sa, variantsLeft)) {
+            for (final GameObject target : rolloutAlternativeTargets(player, sa, variantsLeft)) {
                 if (returnsOpponentTargetWithUnpromisedGift(player, sa, target)) {
                     continue;
                 }
@@ -1058,7 +1061,19 @@ public final class FlatMonteCarloPicker {
                     continue;
                 }
             } else if (targeting != null) {
-                target = hostileTarget(player, sa);
+                final ApiType api = targeting.getApi();
+                if ((api == ApiType.Destroy || api == ApiType.ChangeZone || api == ApiType.Tap || api == ApiType.DealDamage)
+                        && targeting.getMaxTargets() == 1 && !targeting.isDividedAsYouChoose()
+                        && !targeting.hasParam("TargetingPlayer")) {
+                    for (final GameObject alternative : orderedTargets(player, sa, null, extrasLeft, true)) {
+                        if (!returnsOpponentTargetWithUnpromisedGift(player, sa, alternative)
+                                && !wastedOnHarmless(player, sa, alternative)) {
+                            cands.add(new Candidate(sa, alternative, true));
+                            extrasLeft--;
+                        }
+                    }
+                    continue;
+                }
                 if (target == null && grantsBlockingKeyword(targeting)) {
                     target = keywordGrantTarget(player, sa); // flying for the blocker, menace for the attacker: the creature it is for
                     if (target == null) {
@@ -1146,7 +1161,7 @@ public final class FlatMonteCarloPicker {
 
     /**
      * Whether discovery may add this play although the heuristics did not approve it: card draw, card selection, life
-     * gain and clues without targets, and bounce, removal and tapping of an opposing permanent. Plays with an X in
+     * gain and clues without targets, and legal bounce, removal and tapping targets on either side. Plays with an X in
      * the cost, lands and mana abilities never are.
      */
     public static boolean isDiscoverable(final SpellAbility sa) {
@@ -1595,40 +1610,6 @@ public final class FlatMonteCarloPicker {
         return out;
     }
 
-    /**
-     * The best opposing target for a play that has a single target and is meant to be used against the opponent
-     * (bounce, removal, tap), or null if it is not such a play or nothing legal is there. Targets are ranked like the
-     * target variants: opposing permanents by their value.
-     */
-    public static GameObject hostileTarget(final Player player, final SpellAbility sa) {
-        final SpellAbility ts = singleTargetingAbility(sa);
-        if (ts == null || ts.isDividedAsYouChoose()) {
-            return null;
-        }
-        final TargetRestrictions tr = ts.getTargetRestrictions();
-        if (tr == null || tr.getMaxTargets(sa.getHostCard(), ts) != 1) {
-            return null;
-        }
-        final ApiType api = ts.getApi();
-        if (api != ApiType.ChangeZone && api != ApiType.Destroy && api != ApiType.Tap && api != ApiType.DealDamage) {
-            return null;
-        }
-        sa.setActivatingPlayer(player);
-        GameEntity best = null;
-        int bestRank = Integer.MIN_VALUE;
-        for (final GameEntity e : tr.getAllCandidates(ts)) {
-            if (!(e instanceof Card) || !Boolean.FALSE.equals(isOwnSide(player, e))) {
-                continue;
-            }
-            final int rank = targetRank(player, e);
-            if (rank > bestRank) {
-                bestRank = rank;
-                best = e;
-            }
-        }
-        return best != null && applyTarget(sa, best) ? best : null;
-    }
-
     /** The only ability of the play (itself or a sub ability) that has targets, or null if there is none or several. */
     static SpellAbility singleTargetingAbility(final SpellAbility sa) {
         SpellAbility found = null;
@@ -1643,13 +1624,18 @@ public final class FlatMonteCarloPicker {
         return found;
     }
 
-    /**
-     * Other legal targets for a play the heuristics have already set up with exactly one target, of the same kind:
-     * if the heuristics aim at an opponent's permanent or at an opponent, only opposing targets are offered, and if they
-     * aim at the AI's own, only its own, except for safe mill-and-draw spells. Opposing players
-     * come first, then permanents by their value, best first.
-     */
+    /** Same-side alternatives for callers that do not compare targets with rollouts. */
     public static List<GameObject> alternativeTargets(final Player player, final SpellAbility sa, final int max) {
+        return alternativeTargets(player, sa, max, false);
+    }
+
+    /** Cross-side alternatives for rollouts; existing self-mill safeguards remain in effect. */
+    public static List<GameObject> rolloutAlternativeTargets(final Player player, final SpellAbility sa, final int max) {
+        return alternativeTargets(player, sa, max, true);
+    }
+
+    private static List<GameObject> alternativeTargets(final Player player, final SpellAbility sa, final int max,
+                                                        final boolean crossSide) {
         final List<GameObject> result = new ArrayList<>();
         if (sa == null || sa.isEquip()) {
             return result; // don't replace AttachAi's carefully filtered Equipment target with a rollout guess
@@ -1668,8 +1654,21 @@ public final class FlatMonteCarloPicker {
             return result;
         }
         sa.setActivatingPlayer(player);
-        final List<GameEntity> candidates = new ArrayList<>(tr.getAllCandidates(ts));
-        final List<GameEntity> usable = new ArrayList<>();
+        return orderedTargets(player, sa, current, max, crossSide);
+    }
+
+    private static List<GameObject> orderedTargets(final Player player, final SpellAbility sa,
+                                                   final GameObject current, final int max, final boolean crossSide) {
+        final SpellAbility ts = singleTargetingAbility(sa);
+        final List<GameObject> result = new ArrayList<>();
+        if (ts == null || sa.isEquip() || ts.isDividedAsYouChoose() || max <= 0
+                || ts.getMaxTargets() != 1 || ts.hasParam("TargetingPlayer")
+                || ts.getTargetRestrictions().isRandomTarget()) {
+            return result;
+        }
+        final boolean wantsOwn = current != null && Boolean.TRUE.equals(isOwnSide(player, current));
+        final List<GameEntity> preferred = new ArrayList<>();
+        final List<GameEntity> otherSide = new ArrayList<>();
         final boolean safeSelfMillCantrip = ts.getApi() == ApiType.Mill && GraveyardPlan.isSafeSelfMillCantrip(player, ts);
         final boolean emptiesOpponent = safeSelfMillCantrip && current instanceof Player && ((Player) current).isOpponentOf(player)
                 && AbilityUtils.calculateAmount(ts.getHostCard(), ts.getParam("NumCards"), ts)
@@ -1679,17 +1678,51 @@ public final class FlatMonteCarloPicker {
                 || !GraveyardPlan.selfMillRisksLethalLifeLoss(player, ts)
                 && (GraveyardPlan.wouldReachGraveyard(player)
                 || player.getOpponents().stream().anyMatch(GraveyardPlan::hasVisibleFuelPayoff));
-        for (final GameEntity e : candidates) {
+        for (final GameEntity e : legalSingleTargets(player, sa)) {
             // never offer the legend the AI already has working as a target to bring back: the legend rule ends it
-            if (e != current && (wantsOwn == isOwnSide(player, e) || bothPlayers && e instanceof Player)
+            if (e != current && (wantsOwn == isOwnSide(player, e) || bothPlayers && e instanceof Player
+                    || crossSide && ts.getApi() != ApiType.Mill)
                     && (e != player || selfMillUseful)
                     && !ComboGuard.wouldBreakLegendRule(player, ts, e)) {
-                usable.add(e);
+                (wantsOwn == isOwnSide(player, e) ? preferred : otherSide).add(e);
             }
         }
-        usable.sort((a, b) -> Integer.compare(targetRank(player, b), targetRank(player, a)));
-        for (int i = 0; i < usable.size() && result.size() < max; i++) {
-            result.add(usable.get(i));
+        final Comparator<GameEntity> rank = Comparator.comparingInt(e -> targetRank(player, e));
+        preferred.sort(rank.reversed());
+        otherSide.sort(rank.reversed());
+        if (!crossSide) {
+            preferred.addAll(otherSide);
+            preferred.sort(rank.reversed());
+            return new ArrayList<>(preferred.subList(0, Math.min(max, preferred.size())));
+        }
+        // For destructive effects, start friendly exploration with the least immediate loss, not the biggest victim.
+        if (ts.getApi() == ApiType.Destroy || ts.getApi() == ApiType.DealDamage || ts.getApi() == ApiType.ChangeZone) {
+            final List<GameEntity> friendly = wantsOwn ? preferred : otherSide;
+            friendly.sort(Comparator.<GameEntity>comparingInt(e ->
+                    ts.getApi() == ApiType.Destroy && e instanceof Card && !((Card) e).canBeDestroyed() ? 0 : 1)
+                    .thenComparing(rank));
+        }
+        for (int i = 0; result.size() < max && (i < preferred.size() || i < otherSide.size()); i++) {
+            if (i < preferred.size()) {
+                result.add(preferred.get(i));
+            }
+            if (result.size() < max && i < otherSide.size()) {
+                result.add(otherSide.get(i));
+            }
+        }
+        return result;
+    }
+
+    private static List<GameEntity> legalSingleTargets(final Player player, final SpellAbility sa) {
+        final SpellAbility copy = sa.copy(player);
+        final SpellAbility targeting = singleTargetingAbility(copy);
+        targeting.resetTargets();
+        final List<GameEntity> result = new ArrayList<>();
+        for (final GameEntity candidate : targeting.getTargetRestrictions().getAllCandidates(targeting)) {
+            targeting.resetTargets();
+            if (targeting.getTargets().add(candidate) && StaticAbilityMustTarget.meetsMustTargetRestriction(copy)) {
+                result.add(candidate);
+            }
         }
         return result;
     }
@@ -1751,6 +1784,12 @@ public final class FlatMonteCarloPicker {
     public static boolean applyTarget(final SpellAbility sa, final GameObject target) {
         final SpellAbility ts = singleTargetingAbility(sa);
         if (ts == null || !(target instanceof GameEntity) || !ts.canTarget((GameEntity) target)) {
+            return false;
+        }
+        final SpellAbility copy = sa.copy(sa.getActivatingPlayer());
+        final SpellAbility choice = singleTargetingAbility(copy);
+        choice.resetTargets();
+        if (!choice.getTargets().add(target) || !StaticAbilityMustTarget.meetsMustTargetRestriction(copy)) {
             return false;
         }
         ts.resetTargets();
@@ -2744,7 +2783,8 @@ public final class FlatMonteCarloPicker {
             if (victim == null && ts.getTargets() != null && ts.getTargets().getTargetCards().size() == 1) {
                 victim = ts.getTargets().getTargetCards().get(0);
             }
-            return victim != null && (ComputerUtilCard.isHarmlessCreature(player, victim) || damageFallsShort(player, ts, victim));
+            return victim != null && victim.getController().isOpponentOf(player)
+                    && (ComputerUtilCard.isHarmlessCreature(player, victim) || damageFallsShort(player, ts, victim));
         }
         for (SpellAbility a = sa; a != null; a = a.getSubAbility()) {
             final ApiType api = a.getApi();

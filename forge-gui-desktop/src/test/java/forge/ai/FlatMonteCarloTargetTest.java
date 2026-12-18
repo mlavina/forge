@@ -12,15 +12,16 @@ import forge.game.Game;
 import forge.game.GameObject;
 import forge.game.card.Card;
 import forge.game.card.CounterEnumType;
+import forge.game.combat.Combat;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
+import forge.util.MyRandom;
 
 /**
  * Tests for "other targets as candidates": for a play with a single target, the Monte Carlo AI also samples aiming it
- * somewhere else than where the heuristics aimed it (the face instead of a creature, the next best creature), on the
- * usually on the same side, so that a burn spell is never tried on the AI's own creature.
+ * somewhere else than where the heuristics aimed it, including legal targets on the other side.
  */
 public class FlatMonteCarloTargetTest extends AITest {
     private static final int LONG_TIMEOUT_MS = 180_000;
@@ -132,7 +133,7 @@ public class FlatMonteCarloTargetTest extends AITest {
     }
 
     @Test(timeOut = LONG_TIMEOUT_MS)
-    public void testAlternativesStayOnTheSideTheHeuristicsAimedAt() {
+    public void testAlternativesExploreBothSidesWithinBudget() {
         final Game game = newGame();
         final Player ai = game.getPlayers().get(1);
         final Player opp = game.getPlayers().get(0);
@@ -148,19 +149,21 @@ public class FlatMonteCarloTargetTest extends AITest {
         sa.setActivatingPlayer(ai);
         AssertJUnit.assertTrue(FlatMonteCarloPicker.applyTarget(sa, bears));
 
-        final List<GameObject> others = FlatMonteCarloPicker.alternativeTargets(ai, sa, 4);
-        AssertJUnit.assertFalse("the AI must never be offered its own creature or itself: " + others, others.contains(mine));
-        AssertJUnit.assertFalse(others.contains(ai));
+        final List<GameObject> others = FlatMonteCarloPicker.rolloutAlternativeTargets(ai, sa, 4);
+        AssertJUnit.assertTrue("friendly targets can be compared rather than categorically rejected: " + others, others.contains(mine));
+        AssertJUnit.assertTrue(others.contains(ai));
         AssertJUnit.assertFalse("the heuristic target is not offered again", others.contains(bears));
         AssertJUnit.assertTrue("the opponent's face is an option for burn: " + others, others.contains(opp));
         AssertJUnit.assertTrue("so is the other creature: " + others, others.contains(goblin));
         AssertJUnit.assertSame("the face comes first", opp, others.get(0));
+        AssertJUnit.assertEquals(4, others.size());
+        AssertJUnit.assertEquals(1, FlatMonteCarloPicker.rolloutAlternativeTargets(ai, sa, 1).size());
         // the heuristics' own choice is still what the play is aimed at
         AssertJUnit.assertTrue(sa.getTargets().contains(bears));
     }
 
     @Test(timeOut = LONG_TIMEOUT_MS)
-    public void testAlternativesForABeneficialSpellAreOwnPermanents() {
+    public void testBeneficialSpellCanExploreAnOpposingPermanent() {
         final Game game = newGame();
         final Player ai = game.getPlayers().get(1);
         final Player opp = game.getPlayers().get(0);
@@ -175,9 +178,9 @@ public class FlatMonteCarloTargetTest extends AITest {
         final SpellAbility sa = spellOf(growth);
         sa.setActivatingPlayer(ai);
         AssertJUnit.assertTrue(FlatMonteCarloPicker.applyTarget(sa, giant));
-        final List<GameObject> others = FlatMonteCarloPicker.alternativeTargets(ai, sa, 4);
+        final List<GameObject> others = FlatMonteCarloPicker.rolloutAlternativeTargets(ai, sa, 4);
         AssertJUnit.assertTrue(others.toString(), others.contains(bears));
-        AssertJUnit.assertFalse("a pump spell is not tried on the opponent's creature", others.contains(theirs));
+        AssertJUnit.assertTrue("rollouts, not target-side assumptions, decide whether a pump helps", others.contains(theirs));
         AssertJUnit.assertFalse(others.contains(opp));
     }
 
@@ -229,7 +232,208 @@ public class FlatMonteCarloTargetTest extends AITest {
         AssertJUnit.assertFalse("never offers what cannot be targeted: " + others, others.contains(shrouded));
     }
 
+    @Test
+    public void mandatoryTargetExcludesOtherSideAndPlayerTargets() {
+        final Game game = newGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        final Card own = addCard("Grizzly Bears", ai);
+        final Card bearer = addCard("Standard Bearer", opp);
+        final SpellAbility sa = spellOf(addCardToZone("Lightning Bolt", ai, ZoneType.Hand));
+        sa.setActivatingPlayer(ai);
+        game.getAction().checkStateEffects(true);
+
+        AssertJUnit.assertTrue(FlatMonteCarloPicker.applyTarget(sa, bearer));
+        AssertJUnit.assertTrue(FlatMonteCarloPicker.alternativeTargets(ai, sa, 4).isEmpty());
+        AssertJUnit.assertFalse(FlatMonteCarloPicker.applyTarget(sa, own));
+        AssertJUnit.assertFalse(FlatMonteCarloPicker.applyTarget(sa, opp));
+        AssertJUnit.assertTrue(sa.getTargets().contains(bearer));
+    }
+
     // ------------------------------------------------------------------ what rollouts make of them
+
+    private FlatMonteCarloPicker.Config targetingConfig(final Player ai) {
+        final FlatMonteCarloPicker.Config cfg = FlatMonteCarloPicker.Config.fromProfile(brainOf(ai), ai);
+        cfg.considerHolding = false;
+        cfg.targetVariants = 2;
+        cfg.extraCandidates = 3;
+        cfg.budgetNanos = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        cfg.turnBudgetNanos = java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        cfg.scaleToDevice = false;
+        return cfg;
+    }
+
+    @Test(timeOut = LONG_TIMEOUT_MS)
+    public void rolloutsDiscoverBridgeRampWithoutAnOpposingTarget() {
+        for (final String name : new String[] { "Cleansing Wildfire", "Geomancer's Gambit" }) {
+            final Game game = newGame();
+            final Player ai = game.getPlayers().get(1);
+            final Player opp = game.getPlayers().get(0);
+            addCards("Mountain", 3, ai);
+            final Card bridge = addCard("Drossforge Bridge", ai);
+            for (int i = 0; i < 20; i++) {
+                addCardToZone("Mountain", ai, ZoneType.Library);
+                addCardToZone("Forest", opp, ZoneType.Library);
+            }
+            final SpellAbility sa = spellOf(addCardToZone(name, ai, ZoneType.Hand));
+            sa.setActivatingPlayer(ai);
+            game.getPhaseHandler().devModeSet(PhaseType.MAIN2, ai);
+            game.getAction().checkStateEffects(true);
+            final AiPlayDecision opinion = SpellApiToAi.Converter.get(sa).canPlayWithSubs(ai, sa).decision();
+            AssertJUnit.assertFalse(name, opinion.willingToPlay());
+            AssertJUnit.assertTrue(name, brainOf(ai).isLegalDiscovery(sa, opinion));
+
+            final FlatMonteCarloPicker.Result result = FlatMonteCarloPicker.choose(ai, List.of(), List.of(sa),
+                    targetingConfig(ai), null, FlatMonteCarloPicker.Mode.MAIN);
+            AssertJUnit.assertTrue(name + " " + result, result.decidedByRollouts && result.rollouts >= 2);
+            AssertJUnit.assertSame(name + " " + result, sa, result.choice);
+            AssertJUnit.assertSame(name + " " + result, bridge, result.target);
+        }
+    }
+
+    @Test(timeOut = LONG_TIMEOUT_MS)
+    public void rolloutsCompareBridgeRampWithOpposingLandRemoval() {
+        final Game game = newGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        addCards("Mountain", 3, ai);
+        final Card bridge = addCard("Drossforge Bridge", ai);
+        final Card forest = addCard("Forest", opp);
+        addCards("Forest", 5, opp);
+        for (int i = 0; i < 20; i++) {
+            addCardToZone("Mountain", ai, ZoneType.Library);
+            addCardToZone("Forest", opp, ZoneType.Library);
+        }
+        final SpellAbility sa = spellOf(addCardToZone("Cleansing Wildfire", ai, ZoneType.Hand));
+        sa.setActivatingPlayer(ai);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN2, ai);
+        game.getAction().checkStateEffects(true);
+        AssertJUnit.assertTrue(FlatMonteCarloPicker.applyTarget(sa, forest));
+        final String before = gameStateToString(game);
+
+        final FlatMonteCarloPicker.Result result = FlatMonteCarloPicker.choose(ai, List.of(sa),
+                targetingConfig(ai), p -> FlatMonteCarloPicker.applyTarget(p, forest));
+        AssertJUnit.assertTrue(result.toString(), result.decidedByRollouts && result.rollouts >= 2);
+        AssertJUnit.assertSame(result.toString(), bridge, result.target);
+        AssertJUnit.assertEquals(before, gameStateToString(game));
+    }
+
+    @Test(timeOut = LONG_TIMEOUT_MS)
+    public void rolloutsRejectDestructiveSelfTargetWithoutBenefit() {
+        final Game game = newGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        addCards("Mountain", 3, ai);
+        fillLibrary(ai, 20);
+        fillLibrary(opp, 20);
+        final SpellAbility sa = spellOf(addCardToZone("Stone Rain", ai, ZoneType.Hand));
+        sa.setActivatingPlayer(ai);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN2, ai);
+        game.getAction().checkStateEffects(true);
+
+        final FlatMonteCarloPicker.Result result = FlatMonteCarloPicker.choose(ai, List.of(), List.of(sa),
+                targetingConfig(ai), null, FlatMonteCarloPicker.Mode.MAIN);
+        AssertJUnit.assertTrue(result.toString(), result.decidedByRollouts && result.rollouts >= 2);
+        AssertJUnit.assertTrue(result.toString(), result.hold);
+        AssertJUnit.assertNull(result.toString(), result.choice);
+    }
+
+    @Test(timeOut = LONG_TIMEOUT_MS)
+    public void rolloutsDiscoverMultiTargetFlickerDuringCombat() {
+        final Game game = newGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        addCards("Island", 3, ai);
+        final Card first = addCard("Grizzly Bears", ai);
+        final Card second = addCard("Grizzly Bears", ai);
+        final Card blocker1 = addCard("Hill Giant", opp);
+        final Card blocker2 = addCard("Hill Giant", opp);
+        fillLibrary(ai, 20);
+        fillLibrary(opp, 20);
+        final SpellAbility sa = spellOf(addCardToZone("Displace", ai, ZoneType.Hand));
+        sa.setActivatingPlayer(ai);
+        game.getPhaseHandler().devModeSet(PhaseType.COMBAT_DECLARE_BLOCKERS, ai, false);
+        final Combat combat = new Combat(ai);
+        combat.addAttacker(first, opp);
+        combat.addAttacker(second, opp);
+        combat.addBlocker(first, blocker1);
+        combat.addBlocker(second, blocker2);
+        combat.setBlocked(first, true);
+        combat.setBlocked(second, true);
+        game.getPhaseHandler().setCombat(combat);
+        game.getAction().checkStateEffects(true);
+
+        final FlatMonteCarloPicker.Result result = FlatMonteCarloPicker.choose(ai, List.of(), List.of(sa),
+                targetingConfig(ai), null, FlatMonteCarloPicker.Mode.BLOCKED);
+        AssertJUnit.assertTrue(result.toString(), result.decidedByRollouts && result.rollouts >= 2);
+        AssertJUnit.assertEquals(result.toString(), 2, result.candidatesEvaluated);
+        AssertJUnit.assertTrue(sa.getTargets().contains(first));
+        AssertJUnit.assertTrue(sa.getTargets().contains(second));
+    }
+
+    @Test(timeOut = LONG_TIMEOUT_MS)
+    public void controllerUsesBridgeRampWithAndWithoutOpposingLands() {
+        final java.util.Random previous = MyRandom.getRandom();
+        MyRandom.setRandom(new java.util.Random(0));
+        try {
+            for (final boolean opposingLands : new boolean[] { false, true }) {
+                final Game game = newGame();
+                final Player ai = game.getPlayers().get(1);
+                final Player opp = game.getPlayers().get(0);
+                brainOf(ai).setFlatMonteCarloMaxOverride(false);
+                addCards("Mountain", 3, ai);
+                final Card bridge = addCard("Drossforge Bridge", ai);
+                if (opposingLands) {
+                    addCards("Forest", 6, opp);
+                }
+                for (int i = 0; i < 20; i++) {
+                    addCardToZone("Mountain", ai, ZoneType.Library);
+                    addCardToZone("Forest", opp, ZoneType.Library);
+                }
+                final Card wildfire = addCardToZone("Cleansing Wildfire", ai, ZoneType.Hand);
+                game.getPhaseHandler().devModeSet(PhaseType.MAIN2, ai);
+                game.getAction().checkStateEffects(true);
+
+                final List<SpellAbility> chosen = ((PlayerControllerAi) ai.getController()).chooseSpellAbilityToPlay();
+                final FlatMonteCarloPicker.Result result = brainOf(ai).getLastFlatMonteCarloResult();
+                AssertJUnit.assertNotNull("opposingLands=" + opposingLands + " result=" + result, chosen);
+                AssertJUnit.assertEquals(1, chosen.size());
+                AssertJUnit.assertSame(wildfire, chosen.get(0).getHostCard());
+                AssertJUnit.assertTrue("opposingLands=" + opposingLands + " result=" + result,
+                        chosen.get(0).getTargets().contains(bridge));
+                AssertJUnit.assertNotNull(result);
+                AssertJUnit.assertTrue(result.toString(), result.decidedByRollouts);
+            }
+        } finally {
+            MyRandom.setRandom(previous);
+        }
+    }
+
+    @Test(timeOut = LONG_TIMEOUT_MS)
+    public void rolloutsDiscoverRemovingOwnPersecutorToWin() {
+        final Game game = newGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        addCards("Swamp", 3, ai);
+        final Card persecutor = addCard("Abyssal Persecutor", ai);
+        fillLibrary(ai, 20);
+        fillLibrary(opp, 20);
+        final SpellAbility sa = spellOf(addCardToZone("Murder", ai, ZoneType.Hand));
+        sa.setActivatingPlayer(ai);
+        opp.setLife(-1, null);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN2, ai);
+        game.getAction().checkStateEffects(true);
+        AssertJUnit.assertFalse(game.isGameOver());
+        final AiPlayDecision opinion = SpellApiToAi.Converter.get(sa).canPlayWithSubs(ai, sa).decision();
+        AssertJUnit.assertTrue(brainOf(ai).isLegalDiscovery(sa, opinion));
+
+        final FlatMonteCarloPicker.Result result = FlatMonteCarloPicker.choose(ai, List.of(), List.of(sa),
+                targetingConfig(ai), null, FlatMonteCarloPicker.Mode.MAIN);
+        AssertJUnit.assertTrue(result.toString(), result.decidedByRollouts && result.rollouts >= 2);
+        AssertJUnit.assertSame(result.toString(), sa, result.choice);
+        AssertJUnit.assertSame(result.toString(), persecutor, result.target);
+        AssertJUnit.assertEquals(result.toString(), "wins", result.reason);
+    }
 
     private void checkMillRollout(final boolean ownPayoff, final boolean opponentPayoff, final PlayerChoice expected) {
         final Game game = newGame();
