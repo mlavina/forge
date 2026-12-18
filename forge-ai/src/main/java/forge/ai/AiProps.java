@@ -148,6 +148,7 @@ public enum AiProps {
     SIDEBOARDING_IN_LIMITED_FORMATS("false"),
     SIDEBOARDING_SHARED_TYPE_ONLY("false"),
     SIDEBOARDING_PLANESWALKER_EQ_CREATURE("false"),
+    MATCHUP_POSTURE("false"),
     // Flat Monte Carlo refinement of main phase plays (only used when the "AI flat Monte Carlo" match preference is on).
     // See FlatMonteCarloPicker for how these are used.
     FLAT_MC_MAX_CANDIDATES("5"),

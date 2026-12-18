@@ -1,0 +1,218 @@
+package forge.ai;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+import forge.game.Game;
+import forge.game.card.Card;
+import forge.game.card.CounterEnumType;
+import forge.game.combat.CombatUtil;
+import forge.game.keyword.Keyword;
+import forge.game.player.Player;
+import forge.game.zone.ZoneType;
+
+/**
+ * A read-only, public-information estimate, not a combat simulation. In particular,
+ * its clocks are forecasts and must not be used as proofs of lethal damage.
+ */
+public final class MatchupPosture {
+    public enum Posture { PROTECT_LEAD, MUST_PRESS, PARITY_VALUE, STABILIZE }
+
+    public final Posture posture;
+    public final double myRepeatableDps, oppRepeatableDps;
+    public final double myEffectiveLife, oppEffectiveLife;
+    public final double myClockTurns, oppClockTurns;
+    public final boolean aiHasVisibleLethal, oppHasVisibleLethal;
+    public final double clockScore, inevitabilityScore, aggressionScore, protectClockPriority;
+
+    private MatchupPosture(Posture posture, double myDps, double oppDps, double myLife, double oppLife,
+            double myClock, double oppClock, boolean myLethal, boolean oppLethal, double clock,
+            double inevitability, double aggression, double protect) {
+        this.posture = posture;
+        myRepeatableDps = myDps;
+        oppRepeatableDps = oppDps;
+        myEffectiveLife = myLife;
+        oppEffectiveLife = oppLife;
+        myClockTurns = myClock;
+        oppClockTurns = oppClock;
+        aiHasVisibleLethal = myLethal;
+        oppHasVisibleLethal = oppLethal;
+        clockScore = clock;
+        inevitabilityScore = inevitability;
+        aggressionScore = aggression;
+        protectClockPriority = protect;
+    }
+
+    private static MatchupPosture neutral() {
+        return new MatchupPosture(Posture.PARITY_VALUE, 0, 0, 0, 0,
+                Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, false, false, 0, 0, 0, 0);
+    }
+
+    /** Returns a neutral snapshot for invalid, departed, allied, or missing players. */
+    public static MatchupPosture forOpponent(Game game, Player ai, Player opponent) {
+        if (game == null || ai == null || opponent == null || ai == opponent
+                || ai.getGame() != game || opponent.getGame() != game
+                || !ai.isInGame() || !opponent.isInGame() || !ai.isOpponentOf(opponent)) {
+            return neutral();
+        }
+        AttackEstimate mine = estimate(ai, opponent);
+        AttackEstimate theirs = estimate(opponent, ai);
+        double myDps = Math.max(0, mine.lifeDamage - theirs.lifeGain);
+        double oppDps = Math.max(0, theirs.lifeDamage - mine.lifeGain);
+        double myLife = Math.max(0, ai.getLife());
+        double oppLife = Math.max(0, opponent.getLife());
+        int poisonLimit = game.getRules().getPoisonCountersToLose();
+        double myClock = Math.min(clock(oppLife, myDps),
+                clock(Math.max(0, poisonLimit - opponent.getPoisonCounters()), mine.poison));
+        double oppClock = Math.min(clock(myLife, oppDps),
+                clock(Math.max(0, poisonLimit - ai.getPoisonCounters()), theirs.poison));
+        // Delayed triggers are not exposed by a read-only query, so even an
+        // apparently unopposed attack cannot be verified as lethal here.
+        boolean myLethal = false;
+        boolean oppLethal = false;
+        double mySpeed = speed(myClock);
+        double oppSpeed = speed(oppClock);
+        double clockScore = myLethal ? 1 : oppLethal ? -1
+                : (mySpeed - oppSpeed) / (mySpeed + oppSpeed + 0.20);
+        if (!myLethal && !oppLethal && mySpeed > 0 && oppSpeed > 0
+                && game.getPhaseHandler().getPlayerTurn() != null) {
+            for (Player p : game.getPlayersInTurnOrder(game.getPhaseHandler().getPlayerTurn())) {
+                if (p == ai || p == opponent) {
+                    clockScore += p == ai ? 0.08 : -0.08;
+                    break;
+                }
+            }
+        }
+        clockScore = clamp(clockScore, -1, 1);
+        double delta = handSize(ai) - handSize(opponent)
+                + 0.85 * (boardValue(ai) - boardValue(opponent))
+                + 0.35 * (lands(ai) - lands(opponent));
+        double inevitability = Math.tanh(delta / 4.0);
+
+        double aggression = clamp(0.70 * clockScore - 0.45 * inevitability, -1, 1);
+        if (myLethal) {
+            aggression = 1;
+        } else if (oppLethal || oppClock <= 2) {
+            aggression = Math.min(aggression, -0.50);
+        }
+        double protect = 0;
+        if (clockScore > 0.10 && myDps > 0) {
+            double concentration = Math.min(1, mine.largest / Math.max(1, myDps));
+            protect = clamp((clockScore - 0.10) / 0.50 * (0.65 + 0.35 * concentration), 0, 1);
+        }
+        Posture posture = myLethal ? Posture.PROTECT_LEAD
+                : oppLethal || oppClock <= 2 ? Posture.STABILIZE
+                : clockScore >= 0.20 ? Posture.PROTECT_LEAD
+                : inevitability <= -0.30 && clockScore > -0.45 ? Posture.MUST_PRESS
+                : clockScore <= -0.20 ? Posture.STABILIZE : Posture.PARITY_VALUE;
+        return new MatchupPosture(posture, myDps, oppDps, myLife, oppLife, myClock, oppClock,
+                myLethal, oppLethal, clockScore, inevitability, aggression, protect);
+    }
+
+    /** Uses the most dangerous individual opposing clock, preserving pairwise estimates. */
+    public static MatchupPosture overall(Game game, Player ai) {
+        if (game == null || ai == null || ai.getGame() != game || !ai.isInGame()) {
+            return neutral();
+        }
+        MatchupPosture result = null;
+        for (Player opponent : ai.getOpponents()) {
+            if (!opponent.isInGame()) {
+                continue;
+            }
+            MatchupPosture candidate = forOpponent(game, ai, opponent);
+            if (result == null || candidate.oppClockTurns < result.oppClockTurns
+                    || (candidate.oppClockTurns == result.oppClockTurns && candidate.clockScore < result.clockScore)) {
+                result = candidate;
+            }
+        }
+        return result == null ? neutral() : result;
+    }
+
+    private static final class AttackEstimate {
+        double lifeDamage, poison, lifeGain, largest;
+    }
+
+    private static AttackEstimate estimate(Player attacker, Player defender) {
+        List<Card> attackers = new ArrayList<>(attacker.getCreaturesInPlay());
+        attackers.sort(Comparator.comparingInt(Card::getNetCombatDamage).reversed());
+        List<Card> blockers = new ArrayList<>(defender.getCreaturesInPlay());
+        AttackEstimate result = new AttackEstimate();
+        for (Card card : attackers) {
+            int power = Math.max(0, card.getNetCombatDamage());
+            if (power == 0 || !CombatUtil.canAttackNextTurn(card, defender)
+                    || (card.isTapped() && (card.getCounters(CounterEnumType.STUN) > 0
+                    || card.isExertedBy(attacker)
+                    || card.hasKeyword("This card doesn't untap during your next untap step.")))) {
+                continue;
+            }
+            List<Card> legal = new ArrayList<>();
+            for (Card blocker : blockers) {
+                if (CombatUtil.canBlock(card, blocker, true)) {
+                    legal.add(blocker);
+                }
+            }
+            double fraction = 1;
+            if (!legal.isEmpty() && legal.size() >= CombatUtil.getMinNumBlockersForAttacker(card, defender)) {
+                legal.sort(Comparator.comparingInt(Card::getNetToughness).reversed());
+                Card blocker = legal.get(0);
+                int needed = Math.max(1, CombatUtil.getMinNumBlockersForAttacker(card, defender));
+                for (int i = 0; i < needed; i++) {
+                    blockers.remove(legal.get(i));
+                }
+                if (card.hasKeyword(Keyword.TRAMPLE)) {
+                    fraction = Math.max(0.5, (power - Math.max(0, blocker.getNetToughness())) / (double) power);
+                } else if (power >= blocker.getNetToughness()
+                        && card.getNetToughness() > blocker.getNetCombatDamage()
+                        && !blocker.hasKeyword(Keyword.DEATHTOUCH)) {
+                    fraction = 0.5;
+                } else {
+                    fraction = 0.15;
+                }
+            }
+            double damage = power * (card.hasDoubleStrike() ? 2 : 1) * fraction;
+            if (card.hasKeyword(Keyword.INFECT)) {
+                result.poison += damage;
+            } else {
+                result.lifeDamage += damage;
+            }
+            result.poison += card.getKeywordMagnitude(Keyword.TOXIC) * fraction;
+            if (card.hasKeyword(Keyword.LIFELINK)) {
+                result.lifeGain += damage;
+            }
+            result.largest = Math.max(result.largest, damage);
+        }
+        return result;
+    }
+
+    private static int handSize(Player player) {
+        return player.getZone(ZoneType.Hand).size();
+    }
+
+    private static double boardValue(Player player) {
+        double value = 0;
+        for (Card card : player.getCardsIn(ZoneType.Battlefield)) {
+            if (!card.isLand()) {
+                value += card.isToken() ? 0.35 : 1;
+            }
+        }
+        return value;
+    }
+
+    private static double lands(Player player) {
+        int count = player.getLandsInPlay().size();
+        return Math.min(count, 6) + 0.25 * Math.max(0, count - 6);
+    }
+
+    private static double clock(double life, double dps) {
+        return life <= 0 ? 0 : dps <= 0 ? Double.POSITIVE_INFINITY : life / dps;
+    }
+
+    private static double speed(double clock) {
+        return Double.isInfinite(clock) ? 0 : 1 / Math.max(1, clock);
+    }
+
+    private static double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(max, value));
+    }
+}

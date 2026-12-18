@@ -801,6 +801,20 @@ public class FlatMonteCarloEnhancementTest extends AITest {
         AssertJUnit.assertFalse(summary, summary.contains("Infinity"));
     }
 
+    @Test
+    public void testFailureTotalContinuesAfterDistinctMessageCap() {
+        FlatMonteCarloStats.reset();
+        try {
+            for (int i = 0; i < 510; i++) {
+                FlatMonteCarloStats.noteFailure("failure " + i);
+            }
+            AssertJUnit.assertEquals(510, FlatMonteCarloStats.getFailureCount());
+            AssertJUnit.assertTrue(FlatMonteCarloStats.summary().contains("failures=510"));
+        } finally {
+            FlatMonteCarloStats.reset();
+        }
+    }
+
     // ------------------------------------------------------------------ configuration
 
     @Test(timeOut = LONG_TIMEOUT_MS)

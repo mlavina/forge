@@ -1,0 +1,139 @@
+package forge.ai;
+
+import org.testng.Assert;
+import org.testng.annotations.Test;
+
+import forge.game.Game;
+import forge.game.card.Card;
+import forge.game.card.CounterEnumType;
+import forge.game.player.Player;
+import forge.game.spellability.SpellAbility;
+import forge.game.zone.ZoneType;
+
+public class MatchupPostureTest extends AITest {
+    @Test
+    public void emptyAndInvalidMatchupsAreFiniteAndNeutral() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        ai.setTeam(0);
+        opp.setTeam(1);
+        MatchupPosture p = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(p.posture, MatchupPosture.Posture.PARITY_VALUE);
+        Assert.assertEquals(p.clockScore, 0.0);
+        Assert.assertEquals(p.inevitabilityScore, 0.0);
+        Assert.assertTrue(Double.isInfinite(p.myClockTurns));
+        Assert.assertEquals(MatchupPosture.overall(null, ai).aggressionScore, 0.0);
+        Assert.assertEquals(MatchupPosture.forOpponent(game, ai, ai).clockScore, 0.0);
+    }
+
+    @Test
+    public void stalledPlayerWithoutCardsMustPressAndHandIdentityIsNotUsed() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        ai.setTeam(0);
+        opp.setTeam(1);
+        for (int i = 0; i < 5; i++) {
+            addCardToZone("Lightning Bolt", opp, ZoneType.Hand);
+        }
+        MatchupPosture first = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(first.posture, MatchupPosture.Posture.MUST_PRESS);
+        Assert.assertTrue(first.inevitabilityScore < -0.8);
+        opp.getZone(ZoneType.Hand).setCards(java.util.Collections.emptyList());
+        for (int i = 0; i < 5; i++) {
+            addCardToZone("Forest", opp, ZoneType.Hand);
+        }
+        MatchupPosture second = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(second.clockScore, first.clockScore);
+        Assert.assertEquals(second.inevitabilityScore, first.inevitabilityScore);
+    }
+
+    @Test
+    public void blockersOverflowAndSicknessAffectForecast() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        ai.setTeam(0);
+        opp.setTeam(1);
+        Card bear = addCard("Grizzly Bears", ai);
+        bear.setSickness(true);
+        opp.setLife(1, null);
+        MatchupPosture free = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(free.myRepeatableDps, 2.0);
+        addCard("Grizzly Bears", opp);
+        MatchupPosture blocked = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertTrue(blocked.myRepeatableDps < free.myRepeatableDps);
+        addCard("Grizzly Bears", ai);
+        MatchupPosture wide = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertTrue(wide.myRepeatableDps > blocked.myRepeatableDps + 1);
+        Assert.assertTrue(bear.isSick());
+        Assert.assertFalse(bear.isTapped());
+    }
+
+    @Test
+    public void poisonClockUsesConfiguredLossThreshold() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        ai.setTeam(0);
+        opp.setTeam(1);
+        addCard("Glistener Elf", ai);
+        opp.setCounters(CounterEnumType.POISON, 8);
+        MatchupPosture p = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(p.myClockTurns, 2.0);
+        Assert.assertEquals(p.myRepeatableDps, 0.0);
+    }
+
+    @Test
+    public void doubleStrikeAndLifelinkChangeRaceEstimates() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        ai.setTeam(0);
+        opp.setTeam(1);
+        addCard("Fencing Ace", ai);
+        Assert.assertEquals(MatchupPosture.forOpponent(game, ai, opp).myRepeatableDps, 2.0);
+        addCard("Vampire Nighthawk", ai);
+        addCard("Grizzly Bears", opp);
+        MatchupPosture p = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertTrue(p.myRepeatableDps > 2.0);
+        Assert.assertEquals(p.oppRepeatableDps, 0.0);
+    }
+
+    @Test
+    public void assessmentDoesNotChangeAbilityOrTargets() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        ai.setTeam(0);
+        opp.setTeam(1);
+        Card bolt = addCardToZone("Lightning Bolt", ai, ZoneType.Hand);
+        SpellAbility ability = bolt.getSpellAbilities().get(0);
+        ability.setActivatingPlayer(ai);
+        ability.getTargets().add(opp);
+        MatchupPosture.forOpponent(game, ai, opp);
+        MatchupPosture.overall(game, ai);
+        Assert.assertSame(ability.getActivatingPlayer(), ai);
+        Assert.assertSame(ability.getTargets().getFirstTargetedPlayer(), opp);
+        Assert.assertEquals(ai.getZone(ZoneType.Hand).size(), 1);
+        Assert.assertTrue(game.getStack().isEmpty());
+    }
+
+    @Test
+    public void overallSelectsMostUrgentEnemy() {
+        Game game = initAndCreateThreePlayerGame();
+        Player ai = game.getPlayers().get(1);
+        Player slow = game.getPlayers().get(0);
+        Player fast = game.getPlayers().get(2);
+        ai.setTeam(0);
+        slow.setTeam(1);
+        fast.setTeam(2);
+        addCard("Grizzly Bears", slow);
+        addCard("Craw Wurm", fast);
+        MatchupPosture selected = MatchupPosture.overall(game, ai);
+        MatchupPosture expected = MatchupPosture.forOpponent(game, ai, fast);
+        Assert.assertEquals(selected.oppClockTurns, expected.oppClockTurns);
+        Assert.assertEquals(selected.clockScore, expected.clockScore);
+    }
+}

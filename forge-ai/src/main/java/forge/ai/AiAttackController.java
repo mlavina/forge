@@ -1758,6 +1758,16 @@ public class AiAttackController {
                 aiAggression = 0;
             } // stay at home to block
 
+            if (aiAggression < 5 && defendingOpponent != null
+                    && AiProfileUtil.getBoolProperty(ai, AiProps.MATCHUP_POSTURE)) {
+                final MatchupPosture posture = MatchupPosture.forOpponent(ai.getGame(), ai, defendingOpponent);
+                if (!posture.aiHasVisibleLethal && posture.posture == MatchupPosture.Posture.STABILIZE) {
+                    aiAggression = Math.max(0, aiAggression - 1);
+                } else if (posture.posture == MatchupPosture.Posture.MUST_PRESS) {
+                    aiAggression = Math.min(4, aiAggression + 1);
+                }
+            }
+
             if ( LOG_AI_ATTACKS )
                 System.out.println(aiAggression + " = ai aggression");
 
