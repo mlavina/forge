@@ -151,20 +151,30 @@ public class FlatMonteCarloFidelityTest extends AITest {
     }
 
     @Test
-    public void copyDoesNotSilentlyDiscardAnUnmatchedStackSpell() {
+    public void copyDoesNotSilentlyDiscardASpellCastWithAPlayEffect() {
         final Game game = initAndCreateGame();
         final Player ai = game.getPlayers().get(1);
+        addCards("Mountain", 4, ai);
+        addCardToZone("Reckless Impulse", ai, ZoneType.Hand);
+        addCardToZone("Grizzly Bears", ai, ZoneType.Library);
+        addCardToZone("Forest", ai, ZoneType.Library);
         game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
-        final Card spell = addCardToZone("Grizzly Bears", ai, ZoneType.Hand);
-        final forge.game.spellability.SpellAbility ability = spell.getFirstSpellAbility();
-        ability.setActivatingPlayer(ai);
-        ability.setHostCard(game.getAction().moveToStack(spell, ability));
-        ability.setDescription("unmatched test spell");
-        game.getStack().add(ability);
+        game.getAction().checkStateEffects(true);
+        castFromHand(game, ai, "Reckless Impulse", null);
+        game.getStack().resolveStack();
+        game.getAction().checkStateEffects(true);
+        final Card exiled = ai.getCardsIn(ZoneType.Exile).stream()
+                .filter(c -> c.getName().equals("Grizzly Bears")).findFirst().get();
+        final forge.game.spellability.SpellAbility cast =
+                forge.game.GameActionUtil.getMayPlaySpellOptions(exiled.getFirstSpellAbility(), exiled, ai, false)
+                        .stream().filter(sa -> sa.getDescription().contains(" by ")).findFirst().get();
+        cast.setActivatingPlayer(ai);
+        cast.setHostCard(game.getAction().moveToStack(exiled, cast));
+        game.getStack().add(cast);
 
         try {
             new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
-            AssertJUnit.fail("an unmatched stack spell must not be silently omitted");
+            AssertJUnit.fail("a play-effect spell must not be silently omitted");
         } catch (IllegalStateException expected) {
             AssertJUnit.assertTrue(expected.getMessage().contains("Cannot copy stack spell"));
         }

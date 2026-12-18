@@ -12,6 +12,8 @@ import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.card.CounterEnumType;
 import forge.game.combat.CombatUtil;
+import forge.game.cost.CostPart;
+import forge.game.cost.CostSacrifice;
 import forge.game.cost.CostTap;
 import forge.game.keyword.Keyword;
 import forge.game.player.Player;
@@ -63,13 +65,14 @@ public final class MatchupPosture {
                 || !ai.isInGame() || !opponent.isInGame() || !ai.isOpponentOf(opponent)) {
             return neutral();
         }
-        boolean canPing = !hasTargetingRestriction(game);
+        boolean canPing = !hasPingingRestriction(game);
         AttackEstimate mine = estimate(ai, opponent, canPing);
         AttackEstimate theirs = estimate(opponent, ai, canPing);
         double myDps = Math.max(0, mine.lifeDamage - theirs.lifeGain);
         double oppDps = Math.max(0, theirs.lifeDamage - mine.lifeGain);
-        double myLife = Math.max(0, ai.getLife());
-        double oppLife = Math.max(0, opponent.getLife());
+        boolean canSacrifice = canPing && !hasSacrificeRestriction(game);
+        double myLife = Math.max(0, ai.getLife() - (canSacrifice ? sacrificeDamage(opponent) : 0));
+        double oppLife = Math.max(0, opponent.getLife() - (canSacrifice ? sacrificeDamage(ai) : 0));
         int poisonLimit = game.getRules().getPoisonCountersToLose();
         double myClock = Math.min(mine.commanderClock, Math.min(clock(oppLife, myDps),
                 clock(Math.max(0, poisonLimit - opponent.getPoisonCounters()), mine.poison)));
@@ -152,7 +155,7 @@ public final class MatchupPosture {
             if (card.isPhasedOut() || staysTapped(card, attacker)) {
                 continue;
             }
-            double ping = canPing ? repeatablePing(card) : 0;
+            double ping = canPing ? fixedDamage(card, false) : 0;
             boolean canAttack = power > 0 && CombatUtil.canAttackNextTurn(card, defender);
             List<Card> legal = new ArrayList<>();
             if (canAttack) {
@@ -207,7 +210,7 @@ public final class MatchupPosture {
         if (canPing) {
             for (Card card : attacker.getCardsIn(ZoneType.Battlefield)) {
                 if (!card.isCreature() && !card.isPhasedOut() && !staysTapped(card, attacker)) {
-                    double damage = repeatablePing(card);
+                    double damage = fixedDamage(card, false);
                     if (card.hasKeyword(Keyword.INFECT)) {
                         result.poison += damage;
                     } else {
@@ -223,20 +226,23 @@ public final class MatchupPosture {
         return result;
     }
 
-    private static final Set<String> SIMPLE_PING_PARAMS = Set.of(
+    private static final Set<String> SIMPLE_DAMAGE_PARAMS = Set.of(
             "AB", "Cost", "ValidTgts", "NumDmg", "TgtPrompt", "SpellDescription");
 
-    // Restrict the forecast to unconditional, fixed-damage tap abilities. In
-    // particular, sacrificing the source or a conditional ability is not repeatable.
-    private static double repeatablePing(Card card) {
+    // Only unconditional fixed-damage abilities are included in these forecasts.
+    private static double fixedDamage(Card card, boolean sacrifice) {
         double best = 0;
         for (SpellAbility ability : card.getSpellAbilities()) {
             if (!ability.isActivatedAbility() || ability.getApi() != ApiType.DealDamage
-                    || ability.getPayCosts() == null || !ability.getPayCosts().hasTapCost()
+                    || ability.getPayCosts() == null
                     || ability.getPayCosts().getCostParts().size() != 1
-                    || !(ability.getPayCosts().getCostParts().get(0) instanceof CostTap)
-                    || !SIMPLE_PING_PARAMS.containsAll(ability.getMapParams().keySet())
+                    || !SIMPLE_DAMAGE_PARAMS.containsAll(ability.getMapParams().keySet())
                     || ability.getSubAbility() != null) {
+                continue;
+            }
+            CostPart cost = ability.getPayCosts().getCostParts().get(0);
+            if (sacrifice ? !(cost instanceof CostSacrifice) || !cost.payCostFromSource()
+                    || !"1".equals(cost.getAmount()) : !(cost instanceof CostTap)) {
                 continue;
             }
             if (ability.getTargetRestrictions() == null
@@ -252,10 +258,31 @@ public final class MatchupPosture {
         return best;
     }
 
-    private static boolean hasTargetingRestriction(Game game) {
+    private static double sacrificeDamage(Player player) {
+        double result = 0;
+        for (Card card : player.getCardsIn(ZoneType.Battlefield)) {
+            if (!card.isPhasedOut() && !card.hasKeyword(Keyword.INFECT)) {
+                result += fixedDamage(card, true);
+            }
+        }
+        return result;
+    }
+
+    private static boolean hasPingingRestriction(Game game) {
         for (Card card : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
             if (!card.isFaceDown() && card.getStaticAbilities().stream()
-                    .anyMatch(a -> a.getMode().contains(StaticAbilityMode.CantTarget) && a.zonesCheck())) {
+                    .anyMatch(a -> (a.getMode().contains(StaticAbilityMode.CantTarget)
+                            || a.getMode().contains(StaticAbilityMode.CantBeActivated)) && a.zonesCheck())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasSacrificeRestriction(Game game) {
+        for (Card card : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+            if (!card.isFaceDown() && card.getStaticAbilities().stream()
+                    .anyMatch(a -> a.getMode().contains(StaticAbilityMode.CantSacrifice) && a.zonesCheck())) {
                 return true;
             }
         }

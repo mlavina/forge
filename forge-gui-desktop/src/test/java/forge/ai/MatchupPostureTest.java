@@ -48,6 +48,7 @@ public class MatchupPostureTest extends AITest {
         MatchupPosture second = MatchupPosture.forOpponent(game, ai, opp);
         Assert.assertEquals(second.clockScore, first.clockScore);
         Assert.assertEquals(second.inevitabilityScore, first.inevitabilityScore);
+        Assert.assertEquals(second.myEffectiveLife, first.myEffectiveLife);
     }
 
     @Test
@@ -125,6 +126,32 @@ public class MatchupPostureTest extends AITest {
         addCard("Leyline of Sanctity", ai);
         game.getAction().checkStateEffects(true);
         Assert.assertEquals(MatchupPosture.forOpponent(game, ai, opp).oppRepeatableDps, 0.15, 0.0001);
+
+        Game locked = initAndCreateGame();
+        Player attacker = locked.getPlayers().get(0);
+        Player defender = locked.getPlayers().get(1);
+        addCard("Staff of Nin", attacker);
+        addCard("Null Rod", defender);
+        locked.getAction().checkStateEffects(true);
+        Assert.assertEquals(MatchupPosture.forOpponent(locked, defender, attacker).oppRepeatableDps, 0.0);
+    }
+
+    @Test
+    public void sacrificeDamageIsOneShotReachNotRepeatableDps() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        Card seal = addCard("Seal of Fire", ai);
+        addCard("Mogg Fanatic", opp);
+        MatchupPosture posture = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(posture.oppEffectiveLife, 18.0);
+        Assert.assertEquals(posture.myEffectiveLife, 19.0);
+        Assert.assertEquals(posture.myRepeatableDps, 0.0);
+        Assert.assertEquals(posture.oppRepeatableDps, 1.0);
+        Assert.assertFalse(posture.aiHasVisibleLethal);
+        Assert.assertFalse(posture.oppHasVisibleLethal);
+        Assert.assertSame(seal.getController(), ai);
+        Assert.assertTrue(seal.isInPlay());
     }
 
     @Test
