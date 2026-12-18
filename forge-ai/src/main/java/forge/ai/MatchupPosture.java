@@ -16,7 +16,11 @@ import forge.game.cost.CostPart;
 import forge.game.cost.CostSacrifice;
 import forge.game.cost.CostTap;
 import forge.game.keyword.Keyword;
+import forge.game.player.GameLossReason;
 import forge.game.player.Player;
+import forge.game.replacement.ReplacementEffect;
+import forge.game.replacement.ReplacementLayer;
+import forge.game.replacement.ReplacementType;
 import forge.game.spellability.SpellAbility;
 import forge.game.staticability.StaticAbilityMode;
 import forge.game.zone.ZoneType;
@@ -68,16 +72,32 @@ public final class MatchupPosture {
         boolean canPing = !hasPingingRestriction(game);
         AttackEstimate mine = estimate(ai, opponent, canPing);
         AttackEstimate theirs = estimate(opponent, ai, canPing);
-        double myDps = Math.max(0, mine.lifeDamage - theirs.lifeGain);
-        double oppDps = Math.max(0, theirs.lifeDamage - mine.lifeGain);
+        boolean myDamagePrevented = allDamagePrevented(ai);
+        boolean oppDamagePrevented = allDamagePrevented(opponent);
+        double myDps = oppDamagePrevented ? 0
+                : Math.max(0, mine.lifeDamage - (myDamagePrevented ? 0 : theirs.lifeGain));
+        double oppDps = myDamagePrevented ? 0
+                : Math.max(0, theirs.lifeDamage - (oppDamagePrevented ? 0 : mine.lifeGain));
         boolean canSacrifice = canPing && !hasSacrificeRestriction(game);
-        double myLife = Math.max(0, ai.getLife() - (canSacrifice ? sacrificeDamage(opponent) : 0));
-        double oppLife = Math.max(0, opponent.getLife() - (canSacrifice ? sacrificeDamage(ai) : 0));
+        double myLife = Math.max(0, ai.getLife()
+                - (canSacrifice && !myDamagePrevented ? sacrificeDamage(opponent) : 0));
+        double oppLife = Math.max(0, opponent.getLife()
+                - (canSacrifice && !oppDamagePrevented ? sacrificeDamage(ai) : 0));
         int poisonLimit = game.getRules().getPoisonCountersToLose();
-        double myClock = Math.min(mine.commanderClock, Math.min(clock(oppLife, myDps),
-                clock(Math.max(0, poisonLimit - opponent.getPoisonCounters()), mine.poison)));
-        double oppClock = Math.min(theirs.commanderClock, Math.min(clock(myLife, oppDps),
-                clock(Math.max(0, poisonLimit - ai.getPoisonCounters()), theirs.poison)));
+        LossPrevention myProtection = lossPrevention(ai);
+        LossPrevention oppProtection = lossPrevention(opponent);
+        double myClock = Math.min(oppProtection.commander || oppDamagePrevented && mine.commanderClock != 0
+                        ? Double.POSITIVE_INFINITY : mine.commanderClock,
+                Math.min(oppProtection.life ? Double.POSITIVE_INFINITY : clock(oppLife, myDps),
+                        oppProtection.poison ? Double.POSITIVE_INFINITY
+                                : clock(Math.max(0, poisonLimit - opponent.getPoisonCounters()),
+                                        oppDamagePrevented ? 0 : mine.poison)));
+        double oppClock = Math.min(myProtection.commander || myDamagePrevented && theirs.commanderClock != 0
+                        ? Double.POSITIVE_INFINITY : theirs.commanderClock,
+                Math.min(myProtection.life ? Double.POSITIVE_INFINITY : clock(myLife, oppDps),
+                        myProtection.poison ? Double.POSITIVE_INFINITY
+                                : clock(Math.max(0, poisonLimit - ai.getPoisonCounters()),
+                                        myDamagePrevented ? 0 : theirs.poison)));
         // Delayed triggers are not exposed by a read-only query, so even an
         // apparently unopposed attack cannot be verified as lethal here.
         boolean myLethal = false;
@@ -284,6 +304,86 @@ public final class MatchupPosture {
             if (!card.isFaceDown() && card.getStaticAbilities().stream()
                     .anyMatch(a -> a.getMode().contains(StaticAbilityMode.CantSacrifice) && a.zonesCheck())) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    private static final Set<String> SIMPLE_LOSS_PARAMS = Set.of(
+            "Event", "ActiveZones", "ValidPlayer", "ValidLoseReason", "Layer", "Description", "Secondary");
+    private static final Set<String> SIMPLE_PREVENT_PARAMS = Set.of(
+            "Event", "ActiveZones", "Prevent", "ValidTarget", "Description", "Secondary");
+
+    private static final class LossPrevention {
+        boolean life, poison, commander;
+    }
+
+    private static LossPrevention lossPrevention(Player player) {
+        LossPrevention protection = new LossPrevention();
+        Game game = player.getGame();
+        for (Card card : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+            if (card.isFaceDown() || card.isPhasedOut()) {
+                continue;
+            }
+            for (ReplacementEffect effect : card.getReplacementEffects()) {
+                if (effect.isSuppressed() || effect.hasRun() || effect.getMode() != ReplacementType.GameLoss
+                        || effect.getLayer() != ReplacementLayer.CantHappen
+                        || !effect.zonesCheck(game.getZoneOf(card))
+                        || !SIMPLE_LOSS_PARAMS.containsAll(effect.getMapParams().keySet())) {
+                    continue;
+                }
+                String valid = effect.getParamOrDefault("ValidPlayer", "");
+                if (!valid.equals("Player") && !(valid.equals("You") && player.equals(card.getController()))
+                        && !(valid.equals("Opponent") && card.getController() != null
+                                && player.isOpponentOf(card.getController()))) {
+                    continue;
+                }
+                String reason = effect.getParamOrDefault("ValidLoseReason", "");
+                protection.life |= reason.isEmpty() || reason.equals(GameLossReason.LifeReachedZero.name());
+                protection.poison |= reason.isEmpty() || reason.equals(GameLossReason.Poisoned.name());
+                protection.commander |= reason.isEmpty() || reason.equals(GameLossReason.CommanderDamage.name());
+            }
+        }
+        // A conditional damage-to-poison effect can make life-only protection
+        // temporary in practice; this forecast cannot model that transition.
+        if (protection.life && !protection.poison) {
+            for (Card card : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+                if (!card.isFaceDown() && !card.isPhasedOut() && card.getStaticAbilities().stream()
+                        .anyMatch(a -> a.getMode().contains(StaticAbilityMode.InfectDamage) && a.zonesCheck())) {
+                    protection.life = false;
+                    break;
+                }
+            }
+        }
+        return protection;
+    }
+
+    private static boolean allDamagePrevented(Player player) {
+        Game game = player.getGame();
+        for (Card card : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+            if (!card.isFaceDown() && !card.isPhasedOut() && card.getStaticAbilities().stream()
+                    .anyMatch(a -> a.getMode().contains(StaticAbilityMode.CantPreventDamage) && a.zonesCheck())) {
+                return false;
+            }
+        }
+        for (Card card : game.getCardsIn(ZoneType.Battlefield)) {
+            if (card.isFaceDown() || card.isPhasedOut()) {
+                continue;
+            }
+            for (ReplacementEffect effect : card.getReplacementEffects()) {
+                if (effect.isSuppressed() || effect.hasRun() || effect.getMode() != ReplacementType.DamageDone
+                        || !"True".equals(effect.getParam("Prevent"))
+                        || !effect.zonesCheck(game.getZoneOf(card))
+                        || !SIMPLE_PREVENT_PARAMS.containsAll(effect.getMapParams().keySet())) {
+                    continue;
+                }
+                String valid = effect.getParamOrDefault("ValidTarget", "");
+                if (valid.isEmpty() || valid.equals("Player")
+                        || valid.equals("You") && player.equals(card.getController())
+                        || valid.equals("Opponent") && card.getController() != null
+                                && player.isOpponentOf(card.getController())) {
+                    return true;
+                }
             }
         }
         return false;

@@ -169,6 +169,67 @@ public class MatchupPostureTest extends AITest {
     }
 
     @Test
+    public void publicLossPreventionDisablesOnlyTheAffectedClocks() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        addCard("Grizzly Bears", ai);
+        addCard("Glistener Elf", ai);
+        addCard("Soul Echo", opp);
+        opp.setLife(1, null);
+        Assert.assertEquals(MatchupPosture.forOpponent(game, ai, opp).myClockTurns, 10.0);
+
+        addCard("Platinum Angel", opp);
+        Assert.assertTrue(Double.isInfinite(MatchupPosture.forOpponent(game, ai, opp).myClockTurns));
+    }
+
+    @Test
+    public void conditionalPoisonConversionDoesNotMakeLifeProtectionAnInfiniteClock() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        addCard("Grizzly Bears", ai);
+        addCard("Phyrexian Unlife", opp);
+        Assert.assertTrue(Double.isFinite(MatchupPosture.forOpponent(game, ai, opp).myClockTurns));
+    }
+
+    @Test
+    public void hiddenLossPreventionDoesNotAffectTheClock() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        addCard("Grizzly Bears", ai);
+        opp.setLife(2, null);
+        addCardToZone("Platinum Angel", opp, ZoneType.Hand);
+        double withAngel = MatchupPosture.forOpponent(game, ai, opp).myClockTurns;
+        opp.getZone(ZoneType.Hand).setCards(java.util.Collections.emptyList());
+        addCardToZone("Forest", opp, ZoneType.Hand);
+        Assert.assertEquals(withAngel, 1.0);
+        Assert.assertEquals(MatchupPosture.forOpponent(game, ai, opp).myClockTurns, withAngel);
+    }
+
+    @Test
+    public void permanentDamagePreventionStopsDamageAndSacrificeReach() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        addCard("Grizzly Bears", ai);
+        addCard("Seal of Fire", ai);
+        Card chasm = addCard("Glacial Chasm", opp);
+        opp.setLife(5, null);
+        MatchupPosture protectedPlayer = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(protectedPlayer.myRepeatableDps, 0.0);
+        Assert.assertEquals(protectedPlayer.oppEffectiveLife, 5.0);
+        Assert.assertTrue(Double.isInfinite(protectedPlayer.myClockTurns));
+
+        chasm.setPhasedOut(opp);
+        MatchupPosture unprotectedPlayer = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertEquals(unprotectedPlayer.myRepeatableDps, 2.0);
+        Assert.assertEquals(unprotectedPlayer.oppEffectiveLife, 3.0);
+        Assert.assertEquals(unprotectedPlayer.myClockTurns, 1.5);
+    }
+
+    @Test
     public void commanderDamageUsesEachCommandersOwnClock() {
         Game game = initAndCreateGame();
         game.getRules().addAppliedVariant(GameType.Commander);
