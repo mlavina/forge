@@ -269,11 +269,11 @@ public class GameCopier {
             if (newSa == null) {
                 throw new IllegalStateException("Cannot copy stack spell: " + origSa);
             }
+            newSa = SpellAbilityChoiceCopier.copyCastChoices(origSa, newSa, map.map(origSa.getActivatingPlayer()));
+            if (newSa == null) {
+                throw new IllegalStateException("Cannot copy chosen modes of stack spell: " + origSa);
+            }
             if (origSa.getChosenList() != null) {
-                newSa = SpellAbilityChoiceCopier.copyCastChoices(origSa, newSa, map.map(origSa.getActivatingPlayer()));
-                if (newSa == null) {
-                    throw new IllegalStateException("Cannot copy chosen modes of stack spell: " + origSa);
-                }
                 CharmEffect.chainAbilities(newSa, newSa.getChosenList());
             }
             newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));

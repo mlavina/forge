@@ -150,6 +150,29 @@ public class FlatMonteCarloFidelityTest extends AITest {
     }
 
     @Test
+    public void copyOfTheStackPreservesNonmodalKicker() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        final Card lightning = addCardToZone("Burst Lightning", ai, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility base = lightning.getFirstSpellAbility();
+        base.setActivatingPlayer(ai);
+        final forge.game.spellability.SpellAbility cast = forge.game.GameActionUtil.addOptionalCosts(
+                base, forge.game.GameActionUtil.getOptionalCostValues(base));
+        cast.setActivatingPlayer(ai);
+        cast.setHostCard(game.getAction().moveToStack(lightning, cast));
+        cast.getTargets().add(opp);
+        game.getStack().add(cast);
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        copy.getStack().resolveStack();
+        AssertJUnit.assertEquals("copied kicked spell deals four damage", 16, copy.getPlayer(opp.getId()).getLife());
+        AssertJUnit.assertEquals("the original game is unchanged", 20, opp.getLife());
+        game.getStack().resolveStack();
+        AssertJUnit.assertEquals("the original kicked spell also deals four damage", 16, opp.getLife());
+    }
+
+    @Test
     public void copyOfTheStackPreservesTheChosenModeAndItsTargets() {
         final Game game = initAndCreateGame();
         final Player ai = game.getPlayers().get(1);
