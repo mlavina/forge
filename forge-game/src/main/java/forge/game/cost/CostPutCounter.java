@@ -41,7 +41,14 @@ public class CostPutCounter extends CostPartWithList {
     // Put Counter doesn't really have a "Valid" portion of the cost
     private final CounterType counter;
 
-    private final GameEntityCounterTable counterTable = new GameEntityCounterTable();
+    private GameEntityCounterTable counterTable = new GameEntityCounterTable();
+
+    @Override
+    public CostPutCounter copyForSnapshot() {
+        final CostPutCounter result = (CostPutCounter) super.copyForSnapshot();
+        result.counterTable = new GameEntityCounterTable();
+        return result;
+    }
 
     public final CounterType getCounter() {
         return this.counter;

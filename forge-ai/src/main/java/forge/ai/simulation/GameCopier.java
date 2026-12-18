@@ -18,13 +18,13 @@ import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.player.RegisteredPlayer;
-import forge.game.spellability.AlternativeCost;
+import forge.game.spellability.AbilityManaPart;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
-import forge.game.keyword.KeywordInterface;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.TriggerType;
 import forge.game.zone.PlayerZoneBattlefield;
+import forge.game.zone.Zone;
 import forge.game.zone.ZoneType;
 import forge.item.PaperCard;
 
@@ -260,29 +260,104 @@ public class GameCopier {
         }
         Collections.reverse(entries);
         for (SpellAbilityStackInstance origEntry : entries) {
-            SpellAbility origSa = origEntry.getSpellAbility();
-            Card origHostCard = origSa.getHostCard();
-            Card newCard = map.map(origHostCard);
-            SpellAbility newSa = null;
-            if (origSa.isSpell()) {
-                newSa = origSa.getAlternativeCost() != null
-                        ? findAlternativeCast(origSa, newCard, map.map(origSa.getActivatingPlayer()))
-                        : findSAInCard(origSa, newCard);
+            final SpellAbility origSa = origEntry.getSpellAbility();
+            if (!origSa.isSpell()) {
+                throw new IllegalStateException("Cannot snapshot non-spell stack entry: " + origSa);
             }
-            if (newSa != null) {
-                newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
-                try {
-                    SpellAbilityChoiceCopier.copyTargets(origSa, newSa, map::map);
-                } catch (final RuntimeException e) {
-                    // a target that is not in the copy (it left the game meanwhile): leave this entry out rather
-                    // than lose the whole copy
-                    clearTargets(newSa);
-                    continue;
+            final SpellAbility newSa = origSa.copyForSnapshot(map, mana -> copyPaidMana(mana, map),
+                    card -> copySourceLKI(card, map));
+            final Card original = origSa.getHostCard();
+            final Card copied = newSa.getHostCard();
+            if (original.getCastSA() != null) {
+                if (!original.getCastSA().equals(origSa)) {
+                    throw new IllegalStateException("Cannot snapshot different cast state: " + origSa);
                 }
-                newGame.getStack().add(newSa);
-                stackMap.put(origSa, newSa);
+                copied.setCastSA(newSa);
             }
-        } 
+            if (original.getCastFrom() != null) {
+                final Zone from = original.getCastFrom();
+                copied.setCastFrom(from.is(ZoneType.Stack) ? newGame.getStackZone()
+                        : map.map(from.getPlayer()).getZone(from.getZoneType()));
+            }
+            newGame.getStack().restoreSpellForSnapshot(newSa,
+                    origGame.getStack().getSpellsCastThisTurn().contains(origSa));
+            stackMap.put(origSa, newSa);
+        }
+        newGame.getStack().restoreMaxDistinctSourcesForSnapshot(origGame.getStack().getMaxDistinctSources());
+        newGame.getAction().checkStaticAbilities(false);
+        newGame.getTriggerHandler().resetActiveTriggers();
+    }
+
+    private Card copySourceLKI(final Card source, final IEntityMap map) {
+        // A cost's historical source is not the live card with the same id. Rebuild an isolated source;
+        // complex derived traits and object-valued history need a full cross-game LKI mapper.
+        if (source.getPaperCard() == null || source.isToken() || source.isCloned() || source.isFaceDown()
+                || source.hasPerpetual() || source.hasChosenNumber() || source.hasChosenType()
+                || source.hasChosenType2() || source.hasChosenColor() || source.hasNamedCard()
+                || source.hasChosenEvenOdd() || source.hasAnyNotedType() || source.getChosenDirection() != null
+                || source.hasRemembered() || source.hasImprintedCard() || source.hasChosenCard()
+                || source.hasChosenPlayer() || source.hasMergedCard() || source.isAttachedToEntity()
+                || source.hasCardAttachments() || !source.getChangedCardTraits().isEmpty()
+                || !source.getChangedCardTraitsByText().isEmpty() || !source.getChangedCardKeywords().isEmpty()
+                || !source.getChangedCardKeywordsByText().isEmpty()
+                || !source.getChangedTextColorWords().isEmpty() || !source.getChangedTextTypeWords().isEmpty()
+                || source.getCastSA() != null) {
+            throw new IllegalStateException("Cannot snapshot complex source LKI: " + source);
+        }
+        final Card copied = new CardCopyService(source, map.getGame()).copyCard(false, map.map(source.getOwner()));
+        copied.setZone(null);
+        if (source.getLastKnownZone() != null) {
+            final Zone zone = source.getLastKnownZone();
+            copied.setLastKnownZone(zone.is(ZoneType.Stack) ? map.getGame().getStackZone()
+                    : map.map(zone.getPlayer()).getZone(zone.getZoneType()));
+        }
+        copied.setController(map.map(source.getController()), source.getGameTimestamp());
+        copied.setGameTimestamp(source.getGameTimestamp());
+        copied.setName(source.getName());
+        copied.setType(new CardType(source.getType()));
+        copied.setColor(source.getColor());
+        copied.setLKICMC(source.getCMC());
+        copied.setBasePower(source.getCurrentPower());
+        copied.setBaseToughness(source.getCurrentToughness());
+        copied.setPTBoost(source.getPTBoostTable());
+        copied.setCounters(HashMultiset.create(source.getCounters()));
+        copied.setTapped(source.isTapped());
+        copied.setSVars(source.getSVars());
+        for (SpellAbility ability : abilitiesOfAllStates(copied)) {
+            ability.setActivatingPlayer(map.map(source.getController()));
+            clearTargets(ability);
+        }
+        return copied;
+    }
+
+    private Mana copyPaidMana(final Mana mana, final IEntityMap map) {
+        final Card copied = copySourceLKI(mana.getSourceCard(), map);
+        final AbilityManaPart part = mana.getManaAbility();
+        final AbilityManaPart copiedPart;
+        if (part == null) {
+            copiedPart = null;
+        } else {
+            final SpellAbility sourceAbility = part.getSourceSA();
+            if (sourceAbility == null) {
+                copiedPart = part.copyForSnapshot(copied, copied);
+            } else {
+                final IEntityMap sourceMap = new IEntityMap() {
+                    @Override
+                    public Game getGame() {
+                        return map.getGame();
+                    }
+
+                    @Override
+                    public GameObject map(final GameObject object) {
+                        return object == sourceAbility.getHostCard() ? copied : map.map(object);
+                    }
+                };
+                copiedPart = part.copyForSnapshot(copied,
+                        sourceAbility.copyForSnapshot(sourceMap, payment -> copyPaidMana(payment, map),
+                                card -> copySourceLKI(card, sourceMap)));
+            }
+        }
+        return new Mana(mana.getColor(), copied, copiedPart, map.map(mana.getPlayer()));
     }
 
     /**
@@ -650,44 +725,12 @@ public class GameCopier {
         }
 
         if (zone == ZoneType.Stack) {
+            newCard.setState(c.getCurrentStateName(), false);
+            newCard.setBackSide(c.isBackSide());
             newGame.getStackZone().add(newCard);
         } else {
             zoneOwner.getZone(zone).add(newCard);
         }
-    }
-
-    /**
-     * Finds the copy of a spell cast with an alternative cost (Escape, Flashback, ...). Its description is not the
-     * same as the card's, so the cost and keyword are matched against the alternatives the copied card offers.
-     */
-    private static SpellAbility findAlternativeCast(SpellAbility sa, Card c, Player activator) {
-        final AlternativeCost alt = sa.getAlternativeCost();
-        final String prefix = alt == AlternativeCost.Escape ? "Escape" : alt == AlternativeCost.Flashback ? "Flashback" : null;
-        final List<SpellAbility> bases = new ArrayList<>();
-        for (SpellAbility cardSa : c.getAllSpellAbilities()) {
-            if (cardSa.isSpell() && cardSa.getAlternativeCost() == null) {
-                bases.add(cardSa);
-            }
-        }
-        final List<KeywordInterface> keywords = new ArrayList<>();
-        final String original = sa.getKeyword() == null ? null : sa.getKeyword().getOriginal();
-        for (KeywordInterface kw : c.getKeywords()) {
-            if (prefix != null && kw.getOriginal().startsWith(prefix)
-                    && (original == null || original.equals(kw.getOriginal()))) {
-                keywords.add(kw);
-            }
-        }
-        if (prefix == null || bases.size() != 1 || keywords.size() != 1) {
-            throw new IllegalStateException("Cannot copy alternative cast of stack spell: " + sa);
-        }
-        final SpellAbility base = bases.get(0);
-        final SpellAbility copy = alt == AlternativeCost.Escape
-                ? GameActionUtil.getEscapeSpell(keywords.get(0), base, activator)
-                : GameActionUtil.getGraveyardSpellByKeyword(keywords.get(0), base, activator, AlternativeCost.Flashback);
-        if (copy.getAlternativeCost() != alt) {
-            throw new IllegalStateException("Cannot copy alternative cast of stack spell: " + sa);
-        }
-        return copy;
     }
 
     private static SpellAbility findSAInCard(SpellAbility sa, Card c) {

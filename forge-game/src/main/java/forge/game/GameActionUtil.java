@@ -147,9 +147,27 @@ public final class GameActionUtil {
                             continue;
                         }
 
-                        alternatives.add(getEscapeSpell(inst, sa, activator));
-                    } else if (keyword.startsWith("Beam me up")) {
+                        final String[] k = keyword.split(":");
+                        final Cost escapeCost = new Cost(k[1], true);
 
+                        final SpellAbility newSA = sa.copyWithManaCostReplaced(activator, escapeCost);
+
+                        newSA.putParam("PrecostDesc", "Escape—");
+                        newSA.putParam("CostDesc", escapeCost.toString());
+
+                        // makes new SpellDescription
+                        final StringBuilder desc = new StringBuilder();
+                        desc.append(newSA.getCostDescription());
+                        desc.append("(").append(inst.getReminderText()).append(")");
+                        newSA.setDescription(desc.toString());
+                        newSA.putParam("AfterDescription", "(Escaped)");
+
+                        newSA.setAlternativeCost(AlternativeCost.Escape);
+                        newSA.getRestrictions().setZone(ZoneType.Graveyard);
+                        newSA.setIntrinsic(inst.isIntrinsic());
+
+                        alternatives.add(newSA);
+                    } else if (keyword.startsWith("Beam me up")) {
                         if (!source.isInZone(ZoneType.Graveyard)) {
                             continue;
                         }
@@ -295,29 +313,6 @@ public final class GameActionUtil {
         }
 
         return alternatives;
-    }
-
-    /** The Escape cast of a card in a graveyard, built from its Escape keyword instance. */
-    public static SpellAbility getEscapeSpell(final KeywordInterface inst, final SpellAbility sa, final Player activator) {
-        final String[] k = inst.getOriginal().split(":");
-        final Cost escapeCost = new Cost(k[1], true);
-
-        final SpellAbility newSA = sa.copyWithManaCostReplaced(activator, escapeCost);
-
-        newSA.putParam("PrecostDesc", "Escape—");
-        newSA.putParam("CostDesc", escapeCost.toString());
-
-        // makes new SpellDescription
-        final StringBuilder desc = new StringBuilder();
-        desc.append(newSA.getCostDescription());
-        desc.append("(").append(inst.getReminderText()).append(")");
-        newSA.setDescription(desc.toString());
-        newSA.putParam("AfterDescription", "(Escaped)");
-
-        newSA.setAlternativeCost(AlternativeCost.Escape);
-        newSA.getRestrictions().setZone(ZoneType.Graveyard);
-        newSA.setIntrinsic(inst.isIntrinsic());
-        return newSA;
     }
 
     public static SpellAbility getGraveyardSpellByKeyword(KeywordInterface inst, SpellAbility sa, Player activator, AlternativeCost altCost) {

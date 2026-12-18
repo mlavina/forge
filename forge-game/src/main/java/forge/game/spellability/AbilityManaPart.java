@@ -141,6 +141,14 @@ public class AbilityManaPart implements java.io.Serializable {
         // Do we need to copy over last mana produced somehow? Its kinda gross
     }
 
+    public AbilityManaPart copyForSnapshot(final Card source, final IHasSVars holder) {
+        final AbilityManaPart copy = new AbilityManaPart(source, this);
+        copy.sVarHolder = holder;
+        copy.lastExpressChoice = lastExpressChoice;
+        copy.extraManaRestrictions = extraManaRestrictions;
+        return copy;
+    }
+
     /**
      * <p>
      * produceMana.

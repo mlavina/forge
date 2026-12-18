@@ -739,6 +739,25 @@ public abstract class CardTraitBase implements GameObject, IHasCardView, IHasSVa
         copy.keyword = this.keyword;
     }
 
+    protected final void copySnapshotState(final CardTraitBase copy, final IEntityMap map) {
+        copy.cardState = cardState == null ? null
+                : map.map(cardState.getCard()).getState(cardState.getStateName());
+        copy.intrinsicChangedTextColors = Maps.newHashMap(intrinsicChangedTextColors);
+        copy.intrinsicChangedTextTypes = Maps.newHashMap(intrinsicChangedTextTypes);
+        copy.changedTextColors = Maps.newHashMap(changedTextColors);
+        copy.changedTextTypes = Maps.newHashMap(changedTextTypes);
+        if (keyword != null) {
+            // Only the descriptor belongs to this announced ability; do not generate keyword traits again.
+            copy.keyword = Keyword.getInstance(keyword.getOriginal());
+            copy.keyword.setHostCard(map.map(keyword.getHostCard()));
+            copy.keyword.setIntrinsic(keyword.isIntrinsic());
+            copy.keyword.setIdx(keyword.getIdx());
+            if (keyword.getStatic() != null) {
+                copy.keyword.setStatic(keyword.getStatic().copyForSnapshot(map));
+            }
+        }
+    }
+
     public List<Object> getTriggerRemembered() {
         if (this instanceof SpellAbility sa && sa.isTrigger()) {
             return sa.getTrigger().getTriggerRemembered();

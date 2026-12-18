@@ -654,6 +654,17 @@ public class Cost implements Serializable {
         return toRet;
     }
 
+    public final Cost copyForSnapshot() {
+        final Cost result = new Cost();
+        result.isAbility = isAbility;
+        result.isMandatory = isMandatory;
+        for (CostPart part : costParts) {
+            result.costParts.add(part.copyForSnapshot());
+        }
+        result.cacheTapCost();
+        return result;
+    }
+
     public final Cost copyWithNoMana() {
         Cost toRet = new Cost(0);
         toRet.isAbility = this.isAbility;

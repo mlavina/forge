@@ -219,6 +219,13 @@ public abstract class CostPart implements Comparable<CostPart>, Cloneable, Seria
         return clone;
     }
 
+    /** Payment scratch state is no longer needed; the spell retains its paid-cost records. */
+    public CostPart copyForSnapshot() {
+        final CostPart result = copy();
+        result.payingTrigSA = null;
+        return result;
+    }
+
     @Override
     public int compareTo(CostPart o) {
         return this.paymentOrder() - o.paymentOrder();
