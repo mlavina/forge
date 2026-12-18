@@ -18,8 +18,10 @@ import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.player.RegisteredPlayer;
+import forge.game.spellability.AlternativeCost;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
+import forge.game.keyword.KeywordInterface;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.TriggerType;
 import forge.game.zone.PlayerZoneBattlefield;
@@ -263,7 +265,9 @@ public class GameCopier {
             Card newCard = map.map(origHostCard);
             SpellAbility newSa = null;
             if (origSa.isSpell()) {
-                newSa = findSAInCard(origSa, newCard);
+                newSa = origSa.getAlternativeCost() != null
+                        ? findAlternativeCast(origSa, newCard, map.map(origSa.getActivatingPlayer()))
+                        : findSAInCard(origSa, newCard);
             }
             if (newSa != null) {
                 newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
@@ -650,6 +654,40 @@ public class GameCopier {
         } else {
             zoneOwner.getZone(zone).add(newCard);
         }
+    }
+
+    /**
+     * Finds the copy of a spell cast with an alternative cost (Escape, Flashback, ...). Its description is not the
+     * same as the card's, so the cost and keyword are matched against the alternatives the copied card offers.
+     */
+    private static SpellAbility findAlternativeCast(SpellAbility sa, Card c, Player activator) {
+        final AlternativeCost alt = sa.getAlternativeCost();
+        final String prefix = alt == AlternativeCost.Escape ? "Escape" : alt == AlternativeCost.Flashback ? "Flashback" : null;
+        final List<SpellAbility> bases = new ArrayList<>();
+        for (SpellAbility cardSa : c.getAllSpellAbilities()) {
+            if (cardSa.isSpell() && cardSa.getAlternativeCost() == null) {
+                bases.add(cardSa);
+            }
+        }
+        final List<KeywordInterface> keywords = new ArrayList<>();
+        final String original = sa.getKeyword() == null ? null : sa.getKeyword().getOriginal();
+        for (KeywordInterface kw : c.getKeywords()) {
+            if (prefix != null && kw.getOriginal().startsWith(prefix)
+                    && (original == null || original.equals(kw.getOriginal()))) {
+                keywords.add(kw);
+            }
+        }
+        if (prefix == null || bases.size() != 1 || keywords.size() != 1) {
+            throw new IllegalStateException("Cannot copy alternative cast of stack spell: " + sa);
+        }
+        final SpellAbility base = bases.get(0);
+        final SpellAbility copy = alt == AlternativeCost.Escape
+                ? GameActionUtil.getEscapeSpell(keywords.get(0), base, activator)
+                : GameActionUtil.getGraveyardSpellByKeyword(keywords.get(0), base, activator, AlternativeCost.Flashback);
+        if (copy.getAlternativeCost() != alt) {
+            throw new IllegalStateException("Cannot copy alternative cast of stack spell: " + sa);
+        }
+        return copy;
     }
 
     private static SpellAbility findSAInCard(SpellAbility sa, Card c) {

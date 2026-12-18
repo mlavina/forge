@@ -130,6 +130,60 @@ public class FlatMonteCarloFidelityTest extends AITest {
                 copy.getStack().peekAbility().getTargets().getFirstTargetedSpell().getHostCard().getName());
     }
 
+    @Test
+    public void copyKeepsAnEscapeCastOnTheStack() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        addCards("Island", 3, ai);
+        addCardToZone("Sleep of the Dead", ai, ZoneType.Graveyard);
+        for (int i = 0; i < 3; i++) {
+            addCardToZone("Grizzly Bears", ai, ZoneType.Graveyard);
+        }
+        final Card blocker = addCard("Grizzly Bears", game.getPlayers().get(0));
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castAlternative(game, ai, "Sleep of the Dead", forge.game.spellability.SpellAbility::isEscape, blocker);
+        AssertJUnit.assertTrue("the escape cast is on the stack", game.getStack().peekAbility().isEscape());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals("the escaped spell is in the copy", 1, copy.getStack().size());
+        AssertJUnit.assertTrue("the copy is still an escape cast", copy.getStack().peekAbility().isEscape());
+    }
+
+    @Test
+    public void copyKeepsAFlashbackCastOnTheStack() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        addCards("Island", 3, ai);
+        addCardToZone("Think Twice", ai, ZoneType.Graveyard);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castAlternative(game, ai, "Think Twice", forge.game.spellability.SpellAbility::isFlashback, null);
+        AssertJUnit.assertTrue("the flashback cast is on the stack", game.getStack().peekAbility().isFlashback());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals("the flashback spell is in the copy", 1, copy.getStack().size());
+        AssertJUnit.assertTrue("the copy is still a flashback cast", copy.getStack().peekAbility().isFlashback());
+    }
+
+    private static void castAlternative(final Game game, final Player p, final String name,
+            final java.util.function.Predicate<forge.game.spellability.SpellAbility> alternative, final Card target) {
+        final PlayerControllerAi pc = (PlayerControllerAi) p.getController();
+        for (final forge.game.spellability.SpellAbility sa : ComputerUtilAbility.getSpellAbilities(
+                ComputerUtilAbility.getAvailableCards(game, p), p)) {
+            if (sa.getHostCard().getName().equals(name) && sa.isSpell() && alternative.test(sa)) {
+                sa.setActivatingPlayer(p);
+                if (target != null && sa.usesTargeting()) {
+                    sa.resetTargets();
+                    sa.getTargets().add(target);
+                }
+                pc.playChosenSpellAbility(sa);
+                return;
+            }
+        }
+        throw new IllegalStateException(p + " cannot cast " + name + " this way");
+    }
+
     private static void castFromHand(final Game game, final Player p, final String name,
             final forge.game.spellability.SpellAbility target) {
         final PlayerControllerAi pc = (PlayerControllerAi) p.getController();
