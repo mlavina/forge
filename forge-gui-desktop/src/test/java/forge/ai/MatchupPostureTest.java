@@ -7,6 +7,8 @@ import forge.game.Game;
 import forge.game.GameType;
 import forge.game.card.Card;
 import forge.game.card.CounterEnumType;
+import forge.game.combat.Combat;
+import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
@@ -71,6 +73,77 @@ public class MatchupPostureTest extends AITest {
         Assert.assertTrue(wide.myRepeatableDps > blocked.myRepeatableDps + 1);
         Assert.assertTrue(bear.isSick());
         Assert.assertFalse(bear.isTapped());
+    }
+
+    @Test
+    public void verifiedImmediateAttackOverridesAnOpposingFutureClock() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        Card bear = addCard("Grizzly Bears", ai);
+        bear.setSickness(false);
+        Card opposingThreat = addCard("Hill Giant", opp);
+        opposingThreat.setTapped(true);
+        ai.setLife(3, null);
+        opp.setLife(2, null);
+        game.getPhaseHandler().devModeSet(PhaseType.COMBAT_DECLARE_ATTACKERS, ai);
+        game.getPhaseHandler().setCombat(new Combat(ai));
+
+        addCardToZone("Lightning Bolt", opp, ZoneType.Hand);
+        MatchupPosture lethal = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertTrue(lethal.aiHasVisibleLethal);
+        Assert.assertFalse(lethal.oppHasVisibleLethal);
+        Assert.assertEquals(lethal.clockScore, 1.0);
+        Assert.assertEquals(lethal.aggressionScore, 1.0);
+        Assert.assertTrue(lethal.oppClockTurns <= 2);
+        opp.getZone(ZoneType.Hand).setCards(java.util.Collections.emptyList());
+        addCardToZone("Forest", opp, ZoneType.Hand);
+        Assert.assertTrue(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+
+        opposingThreat.setTapped(false);
+        Assert.assertFalse(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+        opposingThreat.setTapped(true);
+        bear.setSickness(true);
+        Assert.assertFalse(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+    }
+
+    @Test
+    public void visibleEffectsAndDelayedTriggersPreventLethalProof() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        Card bear = addCard("Grizzly Bears", ai);
+        bear.setSickness(false);
+        opp.setLife(2, null);
+        game.getPhaseHandler().devModeSet(PhaseType.COMBAT_DECLARE_ATTACKERS, ai);
+        game.getPhaseHandler().setCombat(new Combat(ai));
+        Assert.assertTrue(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+
+        Card hidden = addCardToZone("Doomed Traveler", opp, ZoneType.Hand);
+        game.getTriggerHandler().registerDelayedTrigger(hidden.getTriggers().get(0));
+        Assert.assertFalse(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+        game.getTriggerHandler().clearDelayedTrigger();
+
+        addCard("Seal of Fire", opp);
+        Assert.assertFalse(MatchupPosture.forOpponent(game, ai, opp).aiHasVisibleLethal);
+    }
+
+    @Test
+    public void verifiedOpponentAttackSetsTheOpposingLethalFlag() {
+        Game game = initAndCreateGame();
+        Player ai = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        Card bear = addCard("Grizzly Bears", opp);
+        bear.setSickness(false);
+        ai.setLife(2, null);
+        game.getPhaseHandler().devModeSet(PhaseType.COMBAT_DECLARE_ATTACKERS, opp);
+        game.getPhaseHandler().setCombat(new Combat(opp));
+
+        MatchupPosture lethal = MatchupPosture.forOpponent(game, ai, opp);
+        Assert.assertFalse(lethal.aiHasVisibleLethal);
+        Assert.assertTrue(lethal.oppHasVisibleLethal);
+        Assert.assertEquals(lethal.clockScore, -1.0);
+        Assert.assertEquals(lethal.posture, MatchupPosture.Posture.STABILIZE);
     }
 
     @Test

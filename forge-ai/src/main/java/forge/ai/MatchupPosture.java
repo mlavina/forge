@@ -16,6 +16,7 @@ import forge.game.cost.CostPart;
 import forge.game.cost.CostSacrifice;
 import forge.game.cost.CostTap;
 import forge.game.keyword.Keyword;
+import forge.game.phase.PhaseType;
 import forge.game.player.GameLossReason;
 import forge.game.player.Player;
 import forge.game.replacement.ReplacementEffect;
@@ -98,10 +99,8 @@ public final class MatchupPosture {
                         myProtection.poison ? Double.POSITIVE_INFINITY
                                 : clock(Math.max(0, poisonLimit - ai.getPoisonCounters()),
                                         myDamagePrevented ? 0 : theirs.poison)));
-        // Delayed triggers are not exposed by a read-only query, so even an
-        // apparently unopposed attack cannot be verified as lethal here.
-        boolean myLethal = false;
-        boolean oppLethal = false;
+        boolean myLethal = hasVerifiedUnopposedLethal(game, ai, opponent);
+        boolean oppLethal = hasVerifiedUnopposedLethal(game, opponent, ai);
         double mySpeed = speed(myClock);
         double oppSpeed = speed(oppClock);
         double clockScore = myLethal ? 1 : oppLethal ? -1
@@ -158,6 +157,33 @@ public final class MatchupPosture {
             }
         }
         return result == null ? neutral() : result;
+    }
+
+    private static boolean hasVerifiedUnopposedLethal(Game game, Player attacker, Player defender) {
+        if (game.getPlayers().size() != 2 || game.getRules().hasSharedTeamTurns()
+                || game.getPhaseHandler().getPlayerTurn() != attacker
+                || game.getPhaseHandler().getPhase() != PhaseType.COMBAT_DECLARE_ATTACKERS
+                || game.getCombat() == null || !game.getCombat().getAttackers().isEmpty()
+                || !game.getStack().isEmpty() || game.getTriggerHandler().hasPendingOrDelayedTriggers()
+                || attacker.getCreaturesInPlay().size() != 1
+                || defender.getLife() <= 0 || !defender.canLoseLife()) {
+            return false;
+        }
+        for (Card card : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+            if (card.isFaceDown() || !card.getStaticAbilities().isEmpty()
+                    || !card.getReplacementEffects().isEmpty() || !card.getTriggers().isEmpty()
+                    || card.getController() == defender && card.getSpellAbilities().stream()
+                            .anyMatch(sa -> sa.isActivatedAbility() && !sa.isManaAbility())
+                    || !card.isInPlay() && !card.getSpellAbilities().isEmpty()) {
+                return false;
+            }
+        }
+        Card creature = attacker.getCreaturesInPlay().get(0);
+        if (!creature.getKeywords().isEmpty() || !CombatUtil.canAttack(creature, defender)
+                || creature.getNetCombatDamage() < defender.getLife()) {
+            return false;
+        }
+        return defender.getCreaturesInPlay().stream().noneMatch(blocker -> CombatUtil.canBlock(creature, blocker));
     }
 
     private static final class AttackEstimate {
