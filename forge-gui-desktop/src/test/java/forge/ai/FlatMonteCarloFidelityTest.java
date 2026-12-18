@@ -150,6 +150,44 @@ public class FlatMonteCarloFidelityTest extends AITest {
     }
 
     @Test
+    public void copyOfTheStackPreservesTheChosenModeAndItsTargets() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Card first = addCard("Grizzly Bears", ai);
+        final Card second = addCard("Hill Giant", ai);
+        final Card charm = addCardToZone("Abzan Charm", ai, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility cast = charm.getFirstSpellAbility();
+        cast.setActivatingPlayer(ai);
+        final forge.game.spellability.AbilitySub mode =
+                forge.game.ability.effects.CharmEffect.makePossibleOptions(cast).stream()
+                        .filter(option -> option.getParam("SpellDescription").startsWith("Distribute"))
+                        .findFirst().get();
+        cast.setChosenList(new java.util.ArrayList<>(java.util.List.of(mode)));
+        forge.game.ability.effects.CharmEffect.chainAbilities(cast, cast.getChosenList());
+        final forge.game.spellability.SpellAbility chosenMode = cast.getSubAbility();
+        chosenMode.getTargets().add(first);
+        chosenMode.getTargets().add(second);
+        chosenMode.addDividedAllocation(first, 1);
+        chosenMode.addDividedAllocation(second, 1);
+        cast.setHostCard(game.getAction().moveToStack(charm, cast));
+        game.getStack().add(cast);
+        AssertJUnit.assertEquals("original mode has two targets",
+                2, game.getStack().peekAbility().getSubAbility().getTargets().size());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertNotNull("copied spell has chosen mode", copy.getStack().peekAbility().getSubAbility());
+        AssertJUnit.assertEquals("copied mode has two targets",
+                2, copy.getStack().peekAbility().getSubAbility().getTargets().size());
+        copy.getStack().resolveStack();
+        final Player copiedAi = copy.getPlayer(ai.getId());
+        AssertJUnit.assertEquals(2, copiedAi.getCreaturesInPlay().size());
+        AssertJUnit.assertTrue(copiedAi.getCreaturesInPlay().stream()
+                .allMatch(c -> c.getCounters(forge.game.card.CounterEnumType.P1P1) == 1));
+        AssertJUnit.assertEquals(0, first.getCounters(forge.game.card.CounterEnumType.P1P1));
+        AssertJUnit.assertEquals(0, second.getCounters(forge.game.card.CounterEnumType.P1P1));
+    }
+
+    @Test
     public void copyDoesNotSilentlyDiscardAnActivatedAbilityOnTheStack() {
         final Game game = initAndCreateGame();
         final Player ai = game.getPlayers().get(1);

@@ -9,6 +9,7 @@ import forge.card.CardRules;
 import forge.card.CardType;
 import forge.card.CardStateName;
 import forge.game.*;
+import forge.game.ability.effects.CharmEffect;
 import forge.game.ability.effects.DetachedCardEffect;
 import forge.game.card.*;
 import forge.game.card.token.TokenInfo;
@@ -267,6 +268,13 @@ public class GameCopier {
             SpellAbility newSa = findSAInCard(origSa, newCard);
             if (newSa == null) {
                 throw new IllegalStateException("Cannot copy stack spell: " + origSa);
+            }
+            if (origSa.getChosenList() != null) {
+                newSa = SpellAbilityChoiceCopier.copyCastChoices(origSa, newSa, map.map(origSa.getActivatingPlayer()));
+                if (newSa == null) {
+                    throw new IllegalStateException("Cannot copy chosen modes of stack spell: " + origSa);
+                }
+                CharmEffect.chainAbilities(newSa, newSa.getChosenList());
             }
             newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
             newSa.setXManaCostPaid(origSa.getXManaCostPaid());

@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 final class SpellAbilityChoiceCopier {
     private SpellAbilityChoiceCopier() {
@@ -87,17 +88,22 @@ final class SpellAbilityChoiceCopier {
         }
 
         List<AbilitySub> choices = destination.getAdditionalAbilityList("Choices");
+        if (choices == null) {
+            return false;
+        }
         List<AbilitySub> chosen = new ArrayList<>();
         for (AbilitySub sourceMode : source.getChosenList()) {
-            AbilitySub destinationMode = choices.stream()
-                    .filter(choice -> Objects.equals(
-                            choice.getParam("SpellDescription"),
-                            sourceMode.getParam("SpellDescription")))
-                    .findFirst().orElse(null);
-            if (destinationMode == null) {
+            String description = sourceMode.getParam("SpellDescription");
+            if (description == null) {
                 return false;
             }
-            chosen.add(destinationMode);
+            List<AbilitySub> matches = choices.stream()
+                    .filter(choice -> Objects.equals(choice.getParam("SpellDescription"), description))
+                    .collect(Collectors.toList());
+            if (matches.size() != 1) {
+                return false;
+            }
+            chosen.add(matches.get(0));
         }
         destination.setChosenList(chosen);
         return true;
