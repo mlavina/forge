@@ -259,25 +259,19 @@ public class GameCopier {
         Collections.reverse(entries);
         for (SpellAbilityStackInstance origEntry : entries) {
             SpellAbility origSa = origEntry.getSpellAbility();
+            if (!origSa.isSpell()) {
+                throw new IllegalStateException("Cannot copy non-spell stack ability: " + origSa);
+            }
             Card origHostCard = origSa.getHostCard();
             Card newCard = map.map(origHostCard);
-            SpellAbility newSa = null;
-            if (origSa.isSpell()) {
-                newSa = findSAInCard(origSa, newCard);
+            SpellAbility newSa = findSAInCard(origSa, newCard);
+            if (newSa == null) {
+                throw new IllegalStateException("Cannot copy stack spell: " + origSa);
             }
-            if (newSa != null) {
-                newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
-                try {
-                    SpellAbilityChoiceCopier.copyTargets(origSa, newSa, map::map);
-                } catch (final RuntimeException e) {
-                    // a target that is not in the copy (it left the game meanwhile): leave this entry out rather
-                    // than lose the whole copy
-                    clearTargets(newSa);
-                    continue;
-                }
-                newGame.getStack().add(newSa);
-                stackMap.put(origSa, newSa);
-            }
+            newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
+            SpellAbilityChoiceCopier.copyTargets(origSa, newSa, map::map);
+            newGame.getStack().add(newSa);
+            stackMap.put(origSa, newSa);
         } 
     }
 

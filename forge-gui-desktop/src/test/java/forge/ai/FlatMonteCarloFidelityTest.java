@@ -130,6 +130,46 @@ public class FlatMonteCarloFidelityTest extends AITest {
                 copy.getStack().peekAbility().getTargets().getFirstTargetedSpell().getHostCard().getName());
     }
 
+    @Test
+    public void copyDoesNotSilentlyDiscardAnActivatedAbilityOnTheStack() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        final Card source = addCard("Prodigal Sorcerer", opp);
+        final forge.game.spellability.SpellAbility ability = source.getSpellAbilities().stream()
+                .filter(forge.game.spellability.SpellAbility::isActivatedAbility).findFirst().get();
+        ability.setActivatingPlayer(opp);
+        ability.getTargets().add(ai);
+        game.getStack().add(ability);
+
+        try {
+            new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+            AssertJUnit.fail("an unsupported stack ability must not be silently omitted");
+        } catch (IllegalStateException expected) {
+            AssertJUnit.assertTrue(expected.getMessage().contains("Cannot copy non-spell stack ability"));
+        }
+    }
+
+    @Test
+    public void copyDoesNotSilentlyDiscardAnUnmatchedStackSpell() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        final Card spell = addCardToZone("Grizzly Bears", ai, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility ability = spell.getFirstSpellAbility();
+        ability.setActivatingPlayer(ai);
+        ability.setHostCard(game.getAction().moveToStack(spell, ability));
+        ability.setDescription("unmatched test spell");
+        game.getStack().add(ability);
+
+        try {
+            new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+            AssertJUnit.fail("an unmatched stack spell must not be silently omitted");
+        } catch (IllegalStateException expected) {
+            AssertJUnit.assertTrue(expected.getMessage().contains("Cannot copy stack spell"));
+        }
+    }
+
     private static void castFromHand(final Game game, final Player p, final String name,
             final forge.game.spellability.SpellAbility target) {
         final PlayerControllerAi pc = (PlayerControllerAi) p.getController();
