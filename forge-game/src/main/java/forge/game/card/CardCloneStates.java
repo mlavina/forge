@@ -27,6 +27,11 @@ public class CardCloneStates extends ForwardingMap<CardStateName, CardState> {
     public CardTraitBase getSource() {
         return ctb;
     }
+
+    public void remapSourceForSnapshot(final Card copiedOrigin, final CardTraitBase copiedSource) {
+        origin = copiedOrigin;
+        ctb = copiedSource;
+    }
     
     public Card getHost() {
         return ctb.getHostCard();

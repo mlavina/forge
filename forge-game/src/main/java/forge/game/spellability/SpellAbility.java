@@ -1263,23 +1263,32 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
         return copyForSnapshot(map, copyMana, copyLki, new IdentityHashMap<>());
     }
 
-    private SpellAbility copyForSnapshot(final IEntityMap map,
+    public final SpellAbility copyForSnapshot(final IEntityMap map,
             final java.util.function.Function<Mana, Mana> copyMana,
             final java.util.function.Function<Card, Card> copyLki,
             final Map<SpellAbility, SpellAbility> copies) {
         if (copies.containsKey(this)) {
             return copies.get(this);
         }
-        if (triggerObj != null || replacementEffect != null
-                || !triggeringObjects.isEmpty() || !replacingObjects.isEmpty()
-                || damageMap != null || preventMap != null || counterTable != null || changeZoneTable != null
+        if (damageMap != null || preventMap != null || counterTable != null || changeZoneTable != null
                 || loseLifeMap != null || !rollbackEffects.get().isEmpty()
                 || manaCostBeingPaid != null && !manaCostBeingPaid.isPaid()) {
-            throw new IllegalStateException("Unsupported runtime state in spell snapshot: " + this);
+            throw new IllegalStateException("Unsupported runtime state in spell snapshot: " + this
+                    + " trigger=" + (triggerObj != null) + " replacement=" + (replacementEffect != null)
+                    + " triggering=" + triggeringObjects.keySet() + " replacing=" + replacingObjects.keySet()
+                    + " damage=" + (damageMap != null) + " prevent=" + (preventMap != null)
+                    + " counters=" + (counterTable != null) + " zones=" + (changeZoneTable != null)
+                    + " life=" + (loseLifeMap != null) + " rollback=" + rollbackEffects.get().size()
+                    + " paying=" + (manaCostBeingPaid != null && !manaCostBeingPaid.isPaid()));
         }
         final Card host = map.map(hostCard);
         final SpellAbility result = copy(host, map.map(activatingPlayer), false, true);
         copies.put(this, result);
+        if (isSpell() && hostCard.isInZone(ZoneType.Stack) && host.isInZone(ZoneType.Stack)) {
+            map.snapshotReferences().put(this, result);
+        }
+        result.triggerObj = triggerObj == null ? null : map.mapTrigger(triggerObj);
+        result.replacementEffect = replacementEffect == null ? null : map.mapReplacement(replacementEffect);
         result.mayChooseNewTargets = mayChooseNewTargets;
         result.setPayCosts(payCosts.copyForSnapshot());
         if (result instanceof AbilitySub sub) {
@@ -1287,6 +1296,12 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
                     : getParent().copyForSnapshot(map, copyMana, copyLki, copies));
         }
         copySnapshotState(result, map);
+        if (!triggeringObjects.isEmpty()) {
+            result.triggeringObjects = new EventContextSnapshot(map, copyMana, copyLki, copies).copy(triggeringObjects);
+        }
+        if (!replacingObjects.isEmpty()) {
+            result.replacingObjects = new EventContextSnapshot(map, copyMana, copyLki, copies).copy(replacingObjects);
+        }
         result.targetingPlayer = map.map(targetingPlayer);
         result.choosingPlayer = map.map(choosingPlayer);
         result.controlledByPlayer = controlledByPlayer == null ? null
@@ -1308,7 +1323,45 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
         }
         result.paidAbilities = new ArrayList<>();
         for (SpellAbility ability : paidAbilities) {
-            result.paidAbilities.add(ability.copyForSnapshot(map, copyMana, copyLki, copies));
+            final Card originalHost = ability.getHostCard();
+            final Card copiedHost = map.mapPaidCard(originalHost);
+            final IEntityMap paidMap = new IEntityMap() {
+                @Override
+                public Game getGame() {
+                    return map.getGame();
+                }
+
+                @Override
+                public GameObject map(final GameObject object) {
+                    return object == originalHost ? copiedHost : map.map(object);
+                }
+
+                @Override
+                public Card mapPaidCard(final Card card) {
+                    return card == originalHost ? copiedHost : map.mapPaidCard(card);
+                }
+
+                @Override
+                public Card mapHistoricalCard(final Card card) {
+                    return map.mapHistoricalCard(card);
+                }
+
+                @Override
+                public Map<Object, Object> snapshotReferences() {
+                    return map.snapshotReferences();
+                }
+
+                @Override
+                public Trigger mapTrigger(final Trigger trigger) {
+                    return map.mapTrigger(trigger);
+                }
+
+                @Override
+                public ReplacementEffect mapReplacement(final ReplacementEffect replacement) {
+                    return map.mapReplacement(replacement);
+                }
+            };
+            result.paidAbilities.add(ability.copyForSnapshot(paidMap, copyMana, copyLki, copies));
         }
         result.paidLists = TreeBasedTable.create();
         final Set<String> livePaidKeys = new HashSet<>();
@@ -1320,12 +1373,12 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
         for (Table.Cell<String, Boolean, CardCollection> cell : paidLists.cellSet()) {
             final CardCollection cards = new CardCollection();
             for (Card card : cell.getValue()) {
-                cards.add(livePaidKeys.contains(cell.getRowKey()) ? map.map(card) : copyLki.apply(card));
+                cards.add(livePaidKeys.contains(cell.getRowKey()) ? map.mapPaidCard(card) : copyLki.apply(card));
             }
             result.paidLists.put(cell.getRowKey(), cell.getColumnKey(), cards);
         }
-        result.lastStateBattlefield = lastStateBattlefield == null ? null : map.mapCollection(lastStateBattlefield);
-        result.lastStateGraveyard = lastStateGraveyard == null ? null : map.mapCollection(lastStateGraveyard);
+        result.lastStateBattlefield = copyHistoricalCards(lastStateBattlefield, copyLki);
+        result.lastStateGraveyard = copyHistoricalCards(lastStateGraveyard, copyLki);
         result.mayPlay = mayPlay == null ? null : mayPlay.copyForSnapshot(map);
         result.grantorStatic = grantorStatic == null ? null : grantorStatic.copyForSnapshot(map);
         result.grantorOriginal = grantorOriginal == null ? null
@@ -1352,6 +1405,18 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
             for (AbilitySub ability : chosenList) {
                 result.chosenList.add((AbilitySub) ((SpellAbility) ability).copyForSnapshot(map, copyMana, copyLki, copies));
             }
+        }
+        return result;
+    }
+
+    private static CardCollection copyHistoricalCards(final CardCollection cards,
+            final java.util.function.Function<Card, Card> copyLki) {
+        if (cards == null) {
+            return null;
+        }
+        final CardCollection result = new CardCollection();
+        for (final Card card : cards) {
+            result.add(copyLki.apply(card));
         }
         return result;
     }

@@ -28,6 +28,7 @@ import forge.game.ability.effects.CharmEffect;
 import forge.game.card.Card;
 import forge.game.card.CardState;
 import forge.game.keyword.Keyword;
+import forge.game.mana.Mana;
 import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
@@ -538,6 +539,37 @@ public abstract class Trigger extends TriggerReplacementBase {
     @Override
     public List<Object> getTriggerRemembered() {
         return this.triggerRemembered;
+    }
+
+    public void remapForSnapshot(final IEntityMap map, final java.util.function.Function<Mana, Mana> copyMana,
+            final java.util.function.Function<Card, Card> copyLki, final Map<SpellAbility, SpellAbility> copies) {
+        if (checkedEvent != null || checkedObjects != null && !checkedObjects.isEmpty()) {
+            throw new IllegalStateException("Cannot snapshot a trigger checking an event: " + this);
+        }
+        remapSnapshotState(map);
+        final List<Object> remembered = new ArrayList<>();
+        for (final Object value : triggerRemembered) {
+            if (value instanceof GameObject object) {
+                remembered.add(map.map(object));
+            } else if (value == null || value instanceof String || value instanceof Byte || value instanceof Short
+                    || value instanceof Integer || value instanceof Long || value instanceof Float || value instanceof Double
+                    || value instanceof java.math.BigInteger || value instanceof java.math.BigDecimal
+                    || value instanceof Boolean || value instanceof Enum<?>) {
+                remembered.add(value);
+            } else {
+                throw new IllegalStateException("Cannot snapshot trigger remembered value: " + value);
+            }
+        }
+        triggerRemembered = remembered;
+        if (spawningAbility != null) {
+            spawningAbility = spawningAbility.copyForSnapshot(map, copyMana, copyLki, copies);
+        }
+        if (getOverridingAbility() != null) {
+            setOverridingAbility(getOverridingAbility().copyForSnapshot(map, copyMana, copyLki, copies));
+        }
+        if (validHostZones != null) {
+            validHostZones = EnumSet.copyOf(validHostZones);
+        }
     }
 
     /**

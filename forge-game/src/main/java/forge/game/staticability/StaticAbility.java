@@ -41,6 +41,7 @@ import forge.game.card.CardState;
 import forge.game.card.CounterEnumType;
 import forge.game.cost.Cost;
 import forge.game.cost.CostPart;
+import forge.game.mana.Mana;
 import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
@@ -601,12 +602,26 @@ public class StaticAbility extends CardTraitBase implements IIdentifiable, Clone
         if (getKeyword() != null) {
             throw new IllegalStateException("Cannot snapshot keyword-granted static provenance: " + this);
         }
-        final StaticAbility result = copy(map.map(getHostCard()), true, true);
-        copySnapshotState(result, map);
+        final Card source = getHostCard();
+        final Card host = source.getGamePieceType() == forge.card.GamePieceType.EFFECT
+                ? map.mapHistoricalCard(source) : map.map(source);
+        final StaticAbility result = copy(host, true, true);
+        copySnapshotState(result, map, card -> card.getId() == source.getId() ? host : map.map(card));
         result.ignoreEffectCards = map.mapCollection(ignoreEffectCards);
         result.ignoreEffectPlayers = map.mapList(ignoreEffectPlayers);
         result.view = null;
         return result;
+    }
+
+    public void remapForSnapshot(final IEntityMap map, final java.util.function.Function<Mana, Mana> copyMana,
+            final java.util.function.Function<Card, Card> copyLki, final Map<SpellAbility, SpellAbility> copies) {
+        remapSnapshotState(map);
+        ignoreEffectCards = map.mapCollection(ignoreEffectCards);
+        ignoreEffectPlayers = map.mapList(ignoreEffectPlayers);
+        if (payingTrigSA != null) {
+            payingTrigSA = payingTrigSA.copyForSnapshot(map, copyMana, copyLki, copies);
+        }
+        view = null;
     }
 
     public final StaticAbility copy(Card newHost, boolean lki) {

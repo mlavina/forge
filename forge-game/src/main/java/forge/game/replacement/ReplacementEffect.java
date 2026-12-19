@@ -24,6 +24,7 @@ import forge.util.ITranslatable;
 import org.apache.commons.lang3.StringUtils;
 
 import forge.game.Game;
+import forge.game.IEntityMap;
 import forge.game.TriggerReplacementBase;
 import forge.game.ability.AbilityFactory;
 import forge.game.ability.AbilityKey;
@@ -31,6 +32,7 @@ import forge.game.ability.AbilityUtils;
 import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.card.CardCollectionView;
+import forge.game.mana.Mana;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
@@ -180,6 +182,22 @@ public abstract class ReplacementEffect extends TriggerReplacementBase {
 
     public final ReplacementEffect copy(Card newHost, boolean lki) {
         return copy(newHost, lki, false);
+    }
+
+    public void remapForSnapshot(final IEntityMap map, final java.util.function.Function<Mana, Mana> copyMana,
+            final java.util.function.Function<Card, Card> copyLki, final Map<SpellAbility, SpellAbility> copies) {
+        if (hasRun() || otherChoices != null && !otherChoices.isEmpty()) {
+            throw new IllegalStateException("Cannot snapshot an active replacement: " + this);
+        }
+        otherChoices = null;
+        view = null;
+        remapSnapshotState(map);
+        if (getOverridingAbility() != null) {
+            setOverridingAbility(getOverridingAbility().copyForSnapshot(map, copyMana, copyLki, copies));
+        }
+        if (validHostZones != null) {
+            validHostZones = validHostZones.clone();
+        }
     }
     /**
      * Gets the copy.

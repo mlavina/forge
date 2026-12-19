@@ -5,6 +5,7 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 import com.google.common.collect.ForwardingTable;
+import com.google.common.collect.ForwardingMap;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.HashMultiset;
 import com.google.common.collect.Multiset;
@@ -39,6 +40,36 @@ public class GameEntityCounterTable extends ForwardingTable<Optional<Player>, Ga
     @Override
     protected Table<Optional<Player>, GameEntity, Multiset<CounterType>> delegate() {
         return dataMap;
+    }
+
+    /** A live column that retains its backing table and entity for game snapshots. */
+    public CounterColumn snapshotColumn(final GameEntity entity) {
+        return new CounterColumn(this, entity);
+    }
+
+    public static final class CounterColumn extends ForwardingMap<Optional<Player>, Multiset<CounterType>> {
+        private final GameEntityCounterTable table;
+        private final GameEntity entity;
+        private final Map<Optional<Player>, Multiset<CounterType>> column;
+
+        private CounterColumn(final GameEntityCounterTable table, final GameEntity entity) {
+            this.table = table;
+            this.entity = entity;
+            this.column = table.column(entity);
+        }
+
+        public GameEntityCounterTable getTable() {
+            return table;
+        }
+
+        public GameEntity getEntity() {
+            return entity;
+        }
+
+        @Override
+        protected Map<Optional<Player>, Multiset<CounterType>> delegate() {
+            return column;
+        }
     }
 
     public int put(Player putter, GameEntity object, CounterType type, int value) {

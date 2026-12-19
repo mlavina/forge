@@ -443,6 +443,11 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
 
     public long getPrototypeTimestamp() { return prototypeTimestamp; }
 
+    public void copyCloneTimestampsForSnapshot(final Card source) {
+        prototypeTimestamp = source.prototypeTimestamp;
+        mutatedTimestamp = source.mutatedTimestamp;
+    }
+
     public long getTransformedTimestamp() { return transformedTimestamp; }
     public void setTransformedTimestamp(long ts) { this.transformedTimestamp = ts; }
 
@@ -7122,6 +7127,14 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
         return result;
     }
 
+    public void remapCounterStaticsForSnapshot(final IEntityMap map,
+            final java.util.function.Function<forge.game.mana.Mana, forge.game.mana.Mana> copyMana,
+            final java.util.function.Function<Card, Card> copyLki, final Map<SpellAbility, SpellAbility> copies) {
+        for (final StaticAbility ability : counterTypeKeywordStatic.values()) {
+            ability.remapForSnapshot(map, copyMana, copyLki, copies);
+        }
+    }
+
     public final FCollectionView<Trigger> getTriggers() {
         return currentState.getTriggers();
     }
@@ -8235,7 +8248,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
 
         setChangedCardKeywords(in.getChangedCardKeywords());
         for (Table.Cell<Long, Long, List<String>> kw : in.hiddenExtrinsicKeywords.cellSet()) {
-            hiddenExtrinsicKeywords.put(kw.getRowKey(), kw.getColumnKey(), kw.getValue());
+            hiddenExtrinsicKeywords.put(kw.getRowKey(), kw.getColumnKey(), Lists.newArrayList(kw.getValue()));
         }
 
         this.changedCardTypes.putAll(in.changedCardTypes);

@@ -329,7 +329,7 @@ public class GameAction {
             if (toBattlefield) {
                 repParams.put(AbilityKey.EffectOnly, true);
                 repParams.put(AbilityKey.CounterTable, table);
-                repParams.put(AbilityKey.CounterMap, table.column(copied));
+                repParams.put(AbilityKey.CounterMap, table.snapshotColumn(copied));
             }
             if (params != null) {
                 repParams.putAll(params);

@@ -4,9 +4,12 @@ import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
 import forge.game.player.Player;
+import forge.game.replacement.ReplacementEffect;
+import forge.game.trigger.Trigger;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public interface IEntityMap {
     Game getGame();
@@ -19,6 +22,26 @@ public interface IEntityMap {
 
     default Card map(final Card c) {
         return (Card) map((GameObject) c);
+    }
+
+    default Card mapPaidCard(final Card c) {
+        return map(c);
+    }
+
+    default Card mapHistoricalCard(final Card c) {
+        return mapPaidCard(c);
+    }
+
+    default Map<Object, Object> snapshotReferences() {
+        throw new IllegalStateException("Snapshot reference cache is unavailable");
+    }
+
+    default Trigger mapTrigger(final Trigger trigger) {
+        throw new IllegalStateException("Cannot snapshot trigger provenance: " + trigger);
+    }
+
+    default ReplacementEffect mapReplacement(final ReplacementEffect replacement) {
+        throw new IllegalStateException("Cannot snapshot replacement provenance: " + replacement);
     }
 
     default GameEntity map(final GameEntity e) {

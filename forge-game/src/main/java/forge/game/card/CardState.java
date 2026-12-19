@@ -25,6 +25,7 @@ import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
 import forge.game.CardTraitBase;
 import forge.game.GameObject;
+import forge.game.IEntityMap;
 import forge.game.IHasSVars;
 import forge.game.ability.AbilityFactory;
 import forge.game.ability.ApiType;
@@ -35,6 +36,7 @@ import forge.game.keyword.Keyword;
 import forge.game.keyword.KeywordCollection;
 import forge.game.keyword.KeywordInterface;
 import forge.game.keyword.KeywordWithType;
+import forge.game.mana.Mana;
 import forge.game.player.Player;
 import forge.game.replacement.ReplacementEffect;
 import forge.game.spellability.LandAbility;
@@ -55,11 +57,13 @@ import io.sentry.Sentry;
 import org.apache.commons.lang3.StringUtils;
 
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.Function;
 
 public class CardState implements GameObject, IHasSVars, ITranslatable {
     private String name = "";
@@ -1255,6 +1259,118 @@ public class CardState implements GameObject, IHasSVars, ITranslatable {
                 .addAll(replacementEffects)
                 .addAll(staticAbilities)
                 .build();
+    }
+
+    public void remapForSnapshot(final IEntityMap map, final Function<Mana, Mana> copyMana,
+            final Function<Card, Card> copyLki, final Map<SpellAbility, SpellAbility> copies) {
+        final Map<Integer, Trigger> copiedTriggers = Maps.newHashMap();
+        final Map<Integer, ReplacementEffect> copiedReplacements = Maps.newHashMap();
+        for (Trigger trigger : triggers) {
+            copiedTriggers.put(trigger.getId(), trigger);
+        }
+        for (ReplacementEffect replacement : replacementEffects) {
+            copiedReplacements.put(replacement.getId(), replacement);
+        }
+        for (KeywordInterface keyword : intrinsicKeywords) {
+            for (Trigger trigger : keyword.getTriggers()) {
+                copiedTriggers.put(trigger.getId(), trigger);
+            }
+            for (ReplacementEffect replacement : keyword.getReplacements()) {
+                copiedReplacements.put(replacement.getId(), replacement);
+            }
+        }
+        final IEntityMap traitMap = new IEntityMap() {
+            @Override
+            public forge.game.Game getGame() {
+                return map.getGame();
+            }
+
+            @Override
+            public GameObject map(final GameObject object) {
+                return map.map(object);
+            }
+
+            @Override
+            public Card mapPaidCard(final Card card) {
+                return map.mapPaidCard(card);
+            }
+
+            @Override
+            public Card mapHistoricalCard(final Card card) {
+                return map.mapHistoricalCard(card);
+            }
+
+            @Override
+            public Map<Object, Object> snapshotReferences() {
+                return map.snapshotReferences();
+            }
+
+            @Override
+            public Trigger mapTrigger(final Trigger trigger) {
+                final Trigger mapped = copiedTriggers.get(trigger.getId());
+                return mapped == null ? map.mapTrigger(trigger) : mapped;
+            }
+
+            @Override
+            public ReplacementEffect mapReplacement(final ReplacementEffect replacement) {
+                final ReplacementEffect mapped = copiedReplacements.get(replacement.getId());
+                return mapped == null ? map.mapReplacement(replacement) : mapped;
+            }
+        };
+        final Function<SpellAbility, SpellAbility> copyAbility = ability -> ability == null ? null
+                : ability.copyForSnapshot(traitMap, copyMana, copyLki, copies);
+        final List<SpellAbility> copiedAbilities = new ArrayList<>();
+        for (SpellAbility ability : abilities) {
+            copiedAbilities.add(copyAbility.apply(ability));
+        }
+        abilities.clear();
+        abilities.addAll(copiedAbilities);
+        abilityForTrigger.replaceAll((key, ability) -> copyAbility.apply(ability));
+        landAbility = copyAbility.apply(landAbility);
+        auraAbility = copyAbility.apply(auraAbility);
+        permanentAbility = copyAbility.apply(permanentAbility);
+        landManaAbilities.replaceAll((key, ability) -> copyAbility.apply(ability));
+        for (Trigger trigger : triggers) {
+            trigger.remapForSnapshot(traitMap, copyMana, copyLki, copies);
+        }
+        for (ReplacementEffect replacement : replacementEffects) {
+            replacement.remapForSnapshot(traitMap, copyMana, copyLki, copies);
+        }
+        for (ReplacementEffect replacement : new ReplacementEffect[] {
+                loyaltyRep, defenseRep, sagaRep, adventureRep, omenRep, vengeanceRep }) {
+            if (replacement != null) {
+                replacement.remapForSnapshot(traitMap, copyMana, copyLki, copies);
+            }
+        }
+        for (StaticAbility ability : staticAbilities) {
+            ability.remapForSnapshot(traitMap, copyMana, copyLki, copies);
+        }
+        for (KeywordInterface keyword : intrinsicKeywords) {
+            final Collection<SpellAbility> keywordAbilities = keyword.getAbilities();
+            final List<SpellAbility> copiedKeywordAbilities = new ArrayList<>();
+            for (SpellAbility ability : keywordAbilities) {
+                final SpellAbility copied = copyAbility.apply(ability);
+                copied.setKeyword(keyword);
+                copiedKeywordAbilities.add(copied);
+            }
+            keywordAbilities.clear();
+            keywordAbilities.addAll(copiedKeywordAbilities);
+            for (Trigger trigger : keyword.getTriggers()) {
+                trigger.remapForSnapshot(traitMap, copyMana, copyLki, copies);
+                trigger.setKeyword(keyword);
+            }
+            for (ReplacementEffect replacement : keyword.getReplacements()) {
+                replacement.remapForSnapshot(traitMap, copyMana, copyLki, copies);
+                replacement.setKeyword(keyword);
+            }
+            for (StaticAbility ability : keyword.getStaticAbilities()) {
+                ability.remapForSnapshot(traitMap, copyMana, copyLki, copies);
+                ability.setKeyword(keyword);
+            }
+            if (keyword.getStatic() != null) {
+                keyword.setStatic(keyword.getStatic().copyForSnapshot(traitMap));
+            }
+        }
     }
 
     public void resetOriginalHost(Card oldHost) {

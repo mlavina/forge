@@ -4,6 +4,8 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import forge.game.CardTraitBase;
 import forge.game.GameEntity;
+import forge.game.Game;
+import forge.game.IEntityMap;
 import forge.game.player.Player;
 import forge.game.zone.ZoneType;
 import forge.util.collect.FCollection;
@@ -12,6 +14,7 @@ import org.apache.commons.lang3.tuple.Pair;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /** 
  * TODO: Write javadoc for this type.
@@ -40,6 +43,50 @@ public class CardDamageHistory {
     // only needed for The Fallen
     private final FCollection<GameEntity> damagedThisGame = new FCollection<>();
     Set<Boolean> hasdealtDamagetoAny = Sets.newHashSet();
+
+    public CardDamageHistory copyForSnapshot(final Game sourceGame, final IEntityMap map,
+            final Function<Card, Card> copyLki, final Map<CardDamageHistory, CardDamageHistory> copies) {
+        final CardDamageHistory cached = copies.get(this);
+        if (cached != null) {
+            return cached;
+        }
+        final CardDamageHistory copy = new CardDamageHistory();
+        copies.put(this, copy);
+        copy.attacksThisGame = attacksThisGame;
+        copy.creatureAttackedThisCombat = creatureAttackedThisCombat;
+        copy.creatureBlockedThisCombat = creatureBlockedThisCombat;
+        copy.creatureGotBlockedThisCombat = creatureGotBlockedThisCombat;
+        for (GameEntity defender : attackedThisTurn) {
+            copy.attackedThisTurn.add(copyEntity(defender, map, copyLki));
+        }
+        copy.attackedBattleThisTurn = attackedBattleThisTurn;
+        copy.creatureAttackedLastTurnOf.addAll(map.mapList(creatureAttackedLastTurnOf));
+        copy.NotAttackedSinceLastUpkeepOf.addAll(map.mapList(NotAttackedSinceLastUpkeepOf));
+        copy.NotBlockedSinceLastUpkeepOf.addAll(map.mapList(NotBlockedSinceLastUpkeepOf));
+        copy.NotBeenBlockedSinceLastUpkeepOf.addAll(map.mapList(NotBeenBlockedSinceLastUpkeepOf));
+        copy.damagedThisCombat.addAll(map.mapList(damagedThisCombat));
+        for (GameEntity damaged : damagedThisGame) {
+            copy.damagedThisGame.add(copyEntity(damaged, map, copyLki));
+        }
+        copy.hasdealtDamagetoAny.addAll(hasdealtDamagetoAny);
+        for (Pair<Integer, Boolean> damage : damageDoneThisTurn) {
+            final Pair<Card, GameEntity> endpoints = sourceGame.getDamageLKI(damage);
+            copy.damageDoneThisTurn.add(damage);
+            if (endpoints != null) {
+                map.getGame().addGlobalDamageHistory(copy, damage, copyLki.apply(endpoints.getLeft()),
+                        copyEntity(endpoints.getRight(), map, copyLki));
+            }
+        }
+        return copy;
+    }
+
+    private static GameEntity copyEntity(final GameEntity entity, final IEntityMap map,
+            final Function<Card, Card> copyLki) {
+        if (entity instanceof Card card) {
+            return card.isLKI() ? copyLki.apply(card) : map.mapPaidCard(card);
+        }
+        return map.map(entity);
+    }
 
     public final boolean getHasdealtDamagetoAny() {
         return !hasdealtDamagetoAny.isEmpty();
