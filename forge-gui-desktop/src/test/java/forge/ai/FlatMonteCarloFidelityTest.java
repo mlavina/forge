@@ -130,6 +130,219 @@ public class FlatMonteCarloFidelityTest extends AITest {
                 copy.getStack().peekAbility().getTargets().getFirstTargetedSpell().getHostCard().getName());
     }
 
+    @Test
+    public void copyResolvesEscapeCast() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opponent = game.getPlayers().get(0);
+        addCards("Island", 3, ai);
+        addCardToZone("Sleep of the Dead", ai, ZoneType.Graveyard);
+        for (int i = 0; i < 3; i++) {
+            addCardToZone("Grizzly Bears", ai, ZoneType.Graveyard);
+        }
+        final Card target = addCard("Grizzly Bears", opponent);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castAlternative(game, ai, "Sleep of the Dead", forge.game.spellability.SpellAbility::isEscape, target);
+        AssertJUnit.assertEquals(1, game.getStack().size());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals(1, copy.getStack().size());
+        AssertJUnit.assertTrue(copy.getStack().peekAbility().isEscape());
+        copy.getStack().resolveStack();
+        AssertJUnit.assertTrue(copy.getPlayer(opponent.getId()).getCreaturesInPlay().get(0).isTapped());
+        AssertJUnit.assertFalse(target.isTapped());
+        AssertJUnit.assertEquals(1, game.getStack().size());
+    }
+
+    @Test
+    public void copyResolvesFlashbackCast() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        addCards("Island", 3, ai);
+        addCardToZone("Think Twice", ai, ZoneType.Graveyard);
+        addCardToZone("Forest", ai, ZoneType.Library);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castAlternative(game, ai, "Think Twice", forge.game.spellability.SpellAbility::isFlashback, null);
+        AssertJUnit.assertEquals(1, game.getStack().size());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals(1, copy.getStack().size());
+        AssertJUnit.assertTrue(copy.getStack().peekAbility().isFlashback());
+        copy.getStack().resolveStack();
+        AssertJUnit.assertEquals(1, copy.getPlayer(ai.getId()).getCardsIn(ZoneType.Hand).size());
+        AssertJUnit.assertTrue(copy.getPlayer(ai.getId()).getCardsIn(ZoneType.Exile).stream()
+                .anyMatch(card -> card.getName().equals("Think Twice")));
+        AssertJUnit.assertEquals(1, game.getStack().size());
+    }
+
+    @Test
+    public void copyResolvesEscapePaidWithTokenMana() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opponent = game.getPlayers().get(0);
+        addCard("Island", ai);
+        addToken("c_0_1_eldrazi_spawn_sac", ai);
+        addToken("c_0_1_eldrazi_spawn_sac", ai);
+        addCardToZone("Sleep of the Dead", ai, ZoneType.Graveyard);
+        for (int i = 0; i < 3; i++) {
+            addCardToZone("Grizzly Bears", ai, ZoneType.Graveyard);
+        }
+        final Card target = addCard("Grizzly Bears", opponent);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castAlternative(game, ai, "Sleep of the Dead", forge.game.spellability.SpellAbility::isEscape, target);
+        AssertJUnit.assertEquals(2, game.getStack().peekAbility().getPayingMana().stream()
+                .filter(mana -> mana.getSourceCard().isToken()).count());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals(1, copy.getStack().size());
+        AssertJUnit.assertTrue(copy.getStack().peekAbility().isEscape());
+        copy.getStack().resolveStack();
+        AssertJUnit.assertTrue(copy.getPlayer(opponent.getId()).getCreaturesInPlay().get(0).isTapped());
+        AssertJUnit.assertFalse(target.isTapped());
+        AssertJUnit.assertEquals(1, game.getStack().size());
+    }
+
+    @Test
+    public void copyAppliesEscapeEntryEffect() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        addCards("Mountain", 4, ai);
+        addCardToZone("Underworld Rage-Hound", ai, ZoneType.Graveyard);
+        for (int i = 0; i < 3; i++) {
+            addCardToZone("Grizzly Bears", ai, ZoneType.Graveyard);
+        }
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castAlternative(game, ai, "Underworld Rage-Hound", forge.game.spellability.SpellAbility::isEscape, null);
+        AssertJUnit.assertEquals(1, game.getStack().size());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertTrue(copy.getStack().peekAbility().isEscape());
+        copy.getStack().resolveStack();
+        final Card copiedCreature = copy.getPlayer(ai.getId()).getCreaturesInPlay().get(0);
+        AssertJUnit.assertEquals(1, copiedCreature.getCounters(forge.game.card.CounterEnumType.P1P1));
+        AssertJUnit.assertEquals(1, game.getStack().size());
+        game.getStack().resolveStack();
+        AssertJUnit.assertEquals(1, ai.getCreaturesInPlay().get(0).getCounters(forge.game.card.CounterEnumType.P1P1));
+    }
+
+    @Test
+    public void copyEscapeWithAStackAffectingStaticAbility() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opponent = game.getPlayers().get(0);
+        addCards("Island", 3, ai);
+        addCard("Radiant Scrollwielder", ai);
+        addCardToZone("Sleep of the Dead", ai, ZoneType.Graveyard);
+        for (int i = 0; i < 3; i++) {
+            addCardToZone("Grizzly Bears", ai, ZoneType.Graveyard);
+        }
+        final Card target = addCard("Grizzly Bears", opponent);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castAlternative(game, ai, "Sleep of the Dead", forge.game.spellability.SpellAbility::isEscape, target);
+        final Card original = game.getStack().peekAbility().getHostCard();
+        AssertJUnit.assertTrue(original.hasKeyword("Lifelink"));
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals(1, copy.getStack().size());
+        AssertJUnit.assertTrue(copy.getStack().peekAbility().isEscape());
+        AssertJUnit.assertTrue(copy.getStack().peekAbility().getHostCard().hasKeyword("Lifelink"));
+        AssertJUnit.assertTrue(original.hasKeyword("Lifelink"));
+        copy.getStack().resolveStack();
+        AssertJUnit.assertFalse(target.isTapped());
+        AssertJUnit.assertEquals(1, game.getStack().size());
+    }
+
+    @Test
+    public void copyResolvesHarmonizeCast() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        addCards("Forest", 5, ai);
+        final Card reducer = addCard("Craw Wurm", ai);
+        addCardToZone("Roamer's Routine", ai, ZoneType.Graveyard);
+        addCardToZone("Forest", ai, ZoneType.Library);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castAlternative(game, ai, "Roamer's Routine", forge.game.spellability.SpellAbility::isHarmonize, null);
+        AssertJUnit.assertTrue(reducer.isTapped());
+        final var original = game.getStack().peekAbility();
+        final int reduction = original.getOptionalKeywordAmount(original.getKeyword());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals(1, copy.getStack().size());
+        final var spell = copy.getStack().peekAbility();
+        AssertJUnit.assertTrue(spell.isHarmonize());
+        AssertJUnit.assertNotNull(spell.getKeyword());
+        AssertJUnit.assertEquals(reduction, spell.getOptionalKeywordAmount(spell.getKeyword()));
+        copy.getStack().resolveStack();
+        AssertJUnit.assertEquals(6, copy.getPlayer(ai.getId()).getLandsInPlay().size());
+        AssertJUnit.assertTrue(copy.getPlayer(ai.getId()).getCardsIn(ZoneType.Exile).stream()
+                .anyMatch(card -> card.getName().equals("Roamer's Routine")));
+        AssertJUnit.assertEquals(1, game.getStack().size());
+    }
+
+    @Test
+    public void copyResolvesDisturbCast() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        addCards("Island", 2, ai);
+        addCardToZone("Baithook Angler", ai, ZoneType.Graveyard);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castAlternative(game, ai, "Baithook Angler", forge.game.spellability.SpellAbility::isDisturb, null);
+        AssertJUnit.assertEquals(1, game.getStack().size());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals(1, copy.getStack().size());
+        AssertJUnit.assertTrue(copy.getStack().peekAbility().isDisturb());
+        copy.getStack().resolveStack();
+        AssertJUnit.assertEquals("Hook-Haunt Drifter",
+                copy.getPlayer(ai.getId()).getCreaturesInPlay().get(0).getName());
+        AssertJUnit.assertEquals(1, game.getStack().size());
+    }
+
+    @Test
+    public void copyResolvesOrdinarySpellPaidWithTokenMana() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Card token = addToken("c_0_1_eldrazi_spawn_sac", ai);
+        addCardToZone("Sol Ring", ai, ZoneType.Hand);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, ai);
+        game.getAction().checkStateEffects(true);
+        castFromHand(game, ai, "Sol Ring", null);
+        AssertJUnit.assertEquals(1, game.getStack().size());
+        AssertJUnit.assertEquals(token.getId(), game.getStack().peekAbility().getPayingMana().get(0)
+                .getSourceCard().getId());
+
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        AssertJUnit.assertEquals(1, copy.getStack().size());
+        copy.getStack().resolveStack();
+        AssertJUnit.assertTrue(copy.getPlayer(ai.getId()).getCardsIn(ZoneType.Battlefield).stream()
+                .anyMatch(card -> card.getName().equals("Sol Ring")));
+        AssertJUnit.assertEquals(1, game.getStack().size());
+    }
+
+    private static void castAlternative(final Game game, final Player p, final String name,
+            final java.util.function.Predicate<forge.game.spellability.SpellAbility> alternative, final Card target) {
+        final PlayerControllerAi controller = (PlayerControllerAi) p.getController();
+        for (final var sa : ComputerUtilAbility.getSpellAbilities(ComputerUtilAbility.getAvailableCards(game, p), p)) {
+            if (sa.isSpell() && sa.getHostCard().getName().equals(name) && alternative.test(sa)) {
+                sa.setActivatingPlayer(p);
+                if (target != null) {
+                    sa.resetTargets();
+                    sa.getTargets().add(target);
+                }
+                controller.playChosenSpellAbility(sa);
+                return;
+            }
+        }
+        throw new IllegalStateException("Cannot cast " + name + " with the requested alternative");
+    }
+
     private static void castFromHand(final Game game, final Player p, final String name,
             final forge.game.spellability.SpellAbility target) {
         final PlayerControllerAi pc = (PlayerControllerAi) p.getController();
