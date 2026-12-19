@@ -27,6 +27,7 @@ import com.google.common.collect.Maps;
 
 import forge.game.GameEntity;
 import forge.game.GameObject;
+import forge.game.IEntityMap;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
@@ -49,6 +50,20 @@ public class TargetChoices extends ForwardingList<GameObject> implements Cloneab
     private final Map<Card, Player> cardControllers = Maps.newHashMap();
 
     private final Map<GameObject, Integer> dividedMap = Maps.newHashMap();
+
+    public TargetChoices copyForSnapshot(final IEntityMap map) {
+        final TargetChoices copy = new TargetChoices();
+        for (GameObject target : targets) {
+            copy.add(map.map(target));
+        }
+        for (Map.Entry<Card, Player> entry : cardControllers.entrySet()) {
+            copy.cardControllers.put(map.map(entry.getKey()), map.map(entry.getValue()));
+        }
+        for (Map.Entry<GameObject, Integer> entry : dividedMap.entrySet()) {
+            copy.dividedMap.put(map.map(entry.getKey()), entry.getValue());
+        }
+        return copy;
+    }
 
     public final boolean forEachControllerChanged(Card c) {
         return !c.getController().equals(cardControllers.get(c));

@@ -7,6 +7,7 @@ import forge.card.CardStateName;
 import forge.card.CardType;
 import forge.game.Game;
 import forge.game.GameEntity;
+import forge.game.IEntityMap;
 import forge.game.ability.ApiType;
 import forge.game.ability.effects.DetachedCardEffect;
 import forge.game.player.Player;
@@ -223,6 +224,14 @@ public class CardCopyService {
     }
 
     public Card getLKICopy(Map<Integer, Card> cachedMap) {
+        return getLKICopy(cachedMap, null);
+    }
+
+    public Card getLKICopyForSnapshot(final IEntityMap map) {
+        return getLKICopy(Maps.newHashMap(), map);
+    }
+
+    private Card getLKICopy(Map<Integer, Card> cachedMap, final IEntityMap map) {
         if (copyFrom == null) {
             return null;
         }
@@ -242,11 +251,12 @@ public class CardCopyService {
         if(copyFrom instanceof DetachedCardEffect)
             newCopy = new DetachedCardEffect((DetachedCardEffect) copyFrom, false);
         else
-            newCopy = new Card(copyFrom.getId(), copyFrom.getPaperCard(), copyFrom.getGame(), null, true);
+            newCopy = new Card(copyFrom.getId(), copyFrom.getPaperCard(),
+                    map == null ? copyFrom.getGame() : map.getGame(), null, true);
         cachedMap.put(copyFrom.getId(), newCopy);
         newCopy.setSetCode(copyFrom.getSetCode());
-        newCopy.setOwner(copyFrom.getOwner());
-        newCopy.setController(copyFrom.getController(), 0);
+        newCopy.setOwner(map == null ? copyFrom.getOwner() : map.map(copyFrom.getOwner()));
+        newCopy.setController(map == null ? copyFrom.getController() : map.map(copyFrom.getController()), 0);
         newCopy.setCommander(copyFrom.isCommander());
         newCopy.setCollectible(copyFrom.isCollectible());
 
@@ -256,9 +266,21 @@ public class CardCopyService {
         // used for the purpose of cards that care about the zone the card was known to be in last
         newCopy.setLastKnownZone(copyFrom.getLastKnownZone());
         // copy EffectSource for description
-        newCopy.setEffectSource(getLKICopy(copyFrom.getEffectSource(), cachedMap));
+        if (map == null) {
+            newCopy.setEffectSource(getLKICopy(copyFrom.getEffectSource(), cachedMap));
+        }
 
-        if (copyFrom.isFlipCard()) {
+        if (map != null && !copyFrom.getCloneStates().isEmpty()) {
+            for (final CardStateName state : copyFrom.getStates()) {
+                if (state == CardStateName.FaceDown) {
+                    continue;
+                }
+                if (!newCopy.getStates().contains(state)) {
+                    newCopy.addAlternateState(state, false);
+                }
+                newCopy.getOriginalState(state).copyFrom(copyFrom.getOriginalState(state), true);
+            }
+        } else if (copyFrom.isFlipCard()) {
             newCopy.getState(CardStateName.Original).copyFrom(copyFrom.getState(CardStateName.Original), true);
             newCopy.addAlternateState(CardStateName.Flipped, false);
             newCopy.getState(CardStateName.Flipped).copyFrom(copyFrom.getState(CardStateName.Flipped), true);
@@ -285,11 +307,14 @@ public class CardCopyService {
         }
         newCopy.setFlipped(copyFrom.isFlipped());
         newCopy.setBackSide(copyFrom.isBackSide());
-        if (newCopy.hasAlternateState()) {
+        if (newCopy.hasAlternateState() && !(map != null && !copyFrom.getCloneStates().isEmpty())) {
             newCopy.setState(copyFrom.getCurrentStateName(), false, true);
         }
         if (copyFrom.isFaceDown()) {
             newCopy.turnFaceDownNoUpdate();
+            if (map != null) {
+                newCopy.getFaceDownState().copyFrom(copyFrom.getFaceDownState(), true);
+            }
             newCopy.setType(new CardType(copyFrom.getFaceDownState().getType()));
         }
         // prevent StackDescription from revealing face
@@ -340,10 +365,14 @@ public class CardCopyService {
         newCopy.getBlockedThisTurn().addAll(copyFrom.getBlockedThisTurn());
         newCopy.getBlockedByThisTurn().addAll(copyFrom.getBlockedByThisTurn());
 
-        newCopy.setAttachedCards(getLKICopyList(copyFrom.getAttachedCards(), cachedMap));
-        newCopy.setEntityAttachedTo(getLKICopy(copyFrom.getEntityAttachedTo(), cachedMap));
+        if (map == null) {
+            newCopy.setAttachedCards(getLKICopyList(copyFrom.getAttachedCards(), cachedMap));
+            newCopy.setEntityAttachedTo(getLKICopy(copyFrom.getEntityAttachedTo(), cachedMap));
+        }
 
-        newCopy.setCopiedPermanent(copyFrom.getCopiedPermanent());
+        if (map == null) {
+            newCopy.setCopiedPermanent(copyFrom.getCopiedPermanent());
+        }
 
         newCopy.setHaunting(copyFrom.getHaunting());
         for (final Card haunter : copyFrom.getHauntedBy()) {
@@ -354,11 +383,19 @@ public class CardCopyService {
         // Don't re-apply perpetual effects - they're already copied via copyFrom().
         // Re-applying would create duplicate ReplacementEffect objects that cause
         // infinite recursion in getReplacementList for "enters tapped" effects.
-        newCopy.setPerpetual(copyFrom, false);
+        if (map == null) {
+            newCopy.setPerpetual(copyFrom, false);
+        }
 
-        newCopy.addRemembered(copyFrom.getRemembered());
-        newCopy.addImprintedCards(copyFrom.getImprintedCards());
-        newCopy.setChosenCards(copyFrom.getChosenCards());
+        if (map == null) {
+            newCopy.addRemembered(copyFrom.getRemembered());
+        }
+        if (map == null) {
+            newCopy.addImprintedCards(copyFrom.getImprintedCards());
+        }
+        if (map == null) {
+            newCopy.setChosenCards(copyFrom.getChosenCards());
+        }
 
         newCopy.setChosenType(copyFrom.getChosenType());
         newCopy.setChosenType2(copyFrom.getChosenType2());
@@ -406,19 +443,25 @@ public class CardCopyService {
         newCopy.setCastFrom(copyFrom.getCastFrom());
 
         newCopy.setExiledBy(copyFrom.getExiledBy());
-        newCopy.setExiledWith(getLKICopy(copyFrom.getExiledWith(), cachedMap));
-        newCopy.setExiledSA(copyFrom.getExiledSA());
-        newCopy.addExiledCards(copyFrom.getExiledCards());
+        if (map == null) {
+            newCopy.setExiledWith(getLKICopy(copyFrom.getExiledWith(), cachedMap));
+        }
+        if (map == null) {
+            newCopy.setExiledSA(copyFrom.getExiledSA());
+            newCopy.addExiledCards(copyFrom.getExiledCards());
+        }
 
         newCopy.setDiscarded(copyFrom.wasDiscarded());
         newCopy.setMilled(copyFrom.wasMilled());
         newCopy.setSurveilled(copyFrom.wasSurveilled());
 
-        newCopy.getAbilityActivatedThisTurn().putAll(copyFrom.getAbilityActivatedThisTurn());
-        newCopy.getAbilityActivatedThisGame().putAll(copyFrom.getAbilityActivatedThisGame());
-        newCopy.getAbilityResolvedThisTurn().putAll(copyFrom.getAbilityResolvedThisTurn());
+        if (map == null) {
+            newCopy.getAbilityActivatedThisTurn().putAll(copyFrom.getAbilityActivatedThisTurn());
+            newCopy.getAbilityActivatedThisGame().putAll(copyFrom.getAbilityActivatedThisGame());
+            newCopy.getAbilityResolvedThisTurn().putAll(copyFrom.getAbilityResolvedThisTurn());
+        }
 
-        if (copyFrom.getGame().getCombat() != null && copyFrom.isPermanent()) {
+        if (map == null && copyFrom.getGame().getCombat() != null && copyFrom.isPermanent()) {
             newCopy.setCombatLKI(copyFrom.getGame().getCombat().saveLKI(newCopy));
         }
 

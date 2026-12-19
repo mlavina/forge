@@ -185,6 +185,22 @@ public class MagicStack /* extends MyObservable */ implements Iterable<SpellAbil
     public final void add(SpellAbility sp) {
         add(sp, null, SpellAbilityStackInstance.nextId());
     }
+    /** Restores an announced spell without paying again or emitting cast events. */
+    public final void restoreSpellForSnapshot(final SpellAbility spell, final boolean castThisTurn) {
+        if (!spell.isSpell()) {
+            throw new IllegalArgumentException("Only spells can be restored by this method");
+        }
+        if (castThisTurn) {
+            thisTurnCast.add(spell);
+        }
+        stack.addFirst(SpellAbilityStackInstance.forSnapshot(spell));
+        game.updateStackForView();
+    }
+
+    public final void restoreMaxDistinctSourcesForSnapshot(final int maximum) {
+        maxDistinctSources = maximum;
+    }
+
     public final void add(SpellAbility sp, int id) {
         add(sp, null, id);
     }

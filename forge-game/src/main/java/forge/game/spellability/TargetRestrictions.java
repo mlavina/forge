@@ -101,13 +101,16 @@ public class TargetRestrictions implements IHasForgeParams {
      */
     public TargetRestrictions(final TargetRestrictions target) {
         this.uiPrompt = target.getVTSelection();
-        this.originalValidTgts = target.getValidTgts();
-        this.validTgts = this.originalValidTgts.clone();
+        this.originalValidTgts = target.originalValidTgts.clone();
         this.minTargets = target.getMinTargets();
         this.maxTargets = target.getMaxTargets();
         this.maxTotalCMC = target.getMaxTotalCMC();
         this.maxTotalPower = target.getMaxTotalPower();
-        this.tgtZone = target.getZone();
+        this.tgtZone = Lists.newArrayList(target.getZone());
+        this.validTgts = target.validTgts.clone();
+        this.validTgtsDesc = target.validTgtsDesc;
+        this.differentNames = target.differentNames;
+        this.bMandatory = target.bMandatory;
         this.saValidTargeting = target.getSAValidTargeting();
         this.uniqueTargets = target.isUniqueTargets();
         this.forEachPlayer = target.isForEachPlayer();
@@ -634,13 +637,7 @@ public class TargetRestrictions implements IHasForgeParams {
      * @return a {@link forge.game.spellability.TargetRestrictions} object.
      */
     public TargetRestrictions copy() {
-        TargetRestrictions clone = null;
-        try {
-            clone = (TargetRestrictions) this.clone();
-        } catch (final CloneNotSupportedException e) {
-            System.err.println(e);
-        }
-        return clone;
+        return new TargetRestrictions(this);
     }
 
     /**

@@ -30,8 +30,8 @@ public abstract class CostPartWithList extends CostPart {
      */
     private static final long serialVersionUID = 1L;
     /** The lists: one for LKI, one for the actual cards. */
-    private final CardCollection lkiList = new CardCollection();
-    protected final CardCollection cardList = new CardCollection();
+    private CardCollection lkiList = new CardCollection();
+    protected CardCollection cardList = new CardCollection();
 
     private boolean intrinsic = true;
 
@@ -47,6 +47,16 @@ public abstract class CostPartWithList extends CostPart {
     public final CardCollectionView getLKIList() {
         return lkiList;
     }
+
+    @Override
+    public CostPartWithList copyForSnapshot() {
+        final CostPartWithList result = (CostPartWithList) super.copyForSnapshot();
+        result.lkiList = new CardCollection();
+        result.cardList = new CardCollection();
+        result.table = new CardZoneTable();
+        return result;
+    }
+
     // Set is here to avoid duplication because executePayment() adds card to list, while ai's decide payment does the same thing
     public final CardCollectionView getCardList() {
     	return cardList;

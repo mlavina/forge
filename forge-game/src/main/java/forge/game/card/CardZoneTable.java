@@ -19,6 +19,7 @@ import forge.game.zone.ZoneType;
 import forge.util.IterableUtil;
 
 import java.util.Map;
+import java.util.function.Function;
 
 public class CardZoneTable extends ForwardingTable<ZoneType, ZoneType, CardCollection> {
     // TODO use EnumBasedTable if exist
@@ -43,6 +44,19 @@ public class CardZoneTable extends ForwardingTable<ZoneType, ZoneType, CardColle
         this.putAll(cardZoneTable);
         lastStateBattlefield = cardZoneTable.getLastStateBattlefield();
         lastStateGraveyard = cardZoneTable.getLastStateGraveyard();
+    }
+
+    public void copyForSnapshot(final CardZoneTable target, final Function<CardCollection, CardCollection> copyCards,
+            final Function<PlayerCollection, PlayerCollection> copyPlayers) {
+        for (final var cell : cellSet()) {
+            target.put(cell.getRowKey(), cell.getColumnKey(), copyCards.apply(cell.getValue()));
+        }
+        target.lastStateBattlefield = lastStateBattlefield == CardCollection.EMPTY ? CardCollection.EMPTY
+                : copyCards.apply((CardCollection) lastStateBattlefield);
+        target.lastStateGraveyard = lastStateGraveyard == CardCollection.EMPTY ? CardCollection.EMPTY
+                : copyCards.apply((CardCollection) lastStateGraveyard);
+        target.createdTokens = copyCards.apply(createdTokens);
+        target.firstTimeTokenCreators = copyPlayers.apply(firstTimeTokenCreators);
     }
 
     public static CardZoneTable getSimultaneousInstance(SpellAbility sa) {

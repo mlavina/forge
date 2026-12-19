@@ -63,19 +63,28 @@ public class SpellAbilityStackInstance implements IIdentifiable, IHasCardView {
         this(sa, nextId());
     }
     public SpellAbilityStackInstance(final SpellAbility sa, int assignedId) {
+        this(sa, assignedId, false);
+    }
+
+    public static SpellAbilityStackInstance forSnapshot(final SpellAbility sa) {
+        return new SpellAbilityStackInstance(sa, nextId(), true);
+    }
+
+    private SpellAbilityStackInstance(final SpellAbility sa, final int assignedId, final boolean snapshot) {
         // Base SA info
         id = assignedId;
         ability = sa;
         stackDescription = sa.getStackDescription();
 
-        subInstance = ability.getSubAbility() == null ? null : new SpellAbilityStackInstance(ability.getSubAbility());
+        subInstance = ability.getSubAbility() == null ? null
+                : new SpellAbilityStackInstance(ability.getSubAbility(), nextId(), snapshot);
 
         if (ApiType.SetState == sa.getApi() && !ability.hasSVar("StoredTransform")) {
             // Record current state of Transformation if the ability might change state
             ability.setSVar("StoredTransform", String.valueOf(ability.getHostCard().getTransformedTimestamp()));
         }
 
-        if (sa.getApi() == ApiType.Charm && sa.hasParam("ChoiceRestriction")) {
+        if (!snapshot && sa.getApi() == ApiType.Charm && sa.hasParam("ChoiceRestriction")) {
             // Remember the Choice here for later handling
             sa.getHostCard().addChosenModes(sa, sa.getSubAbility().getDescription(), sa.getHostCard().getGame().getPhaseHandler().inCombat());
         }

@@ -30,6 +30,7 @@ import forge.game.Game;
 import forge.game.GameEntity;
 import forge.game.GameStage;
 import forge.game.IIdentifiable;
+import forge.game.IEntityMap;
 import forge.game.ability.AbilityFactory;
 import forge.game.ability.AbilityUtils;
 import forge.game.card.Card;
@@ -40,6 +41,7 @@ import forge.game.card.CardState;
 import forge.game.card.CounterEnumType;
 import forge.game.cost.Cost;
 import forge.game.cost.CostPart;
+import forge.game.mana.Mana;
 import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
@@ -61,7 +63,7 @@ public class StaticAbility extends CardTraitBase implements IIdentifiable, Clone
     private Set<StaticAbilityMode> modes;
     private Set<StaticAbilityLayer> layers;
     private CardCollectionView ignoreEffectCards = new CardCollection();
-    private final List<Player> ignoreEffectPlayers = Lists.newArrayList();
+    private List<Player> ignoreEffectPlayers = Lists.newArrayList();
     private int mayPlayTurn = 0;
 
     private SpellAbility payingTrigSA;
@@ -594,6 +596,32 @@ public class StaticAbility extends CardTraitBase implements IIdentifiable, Clone
         if (payingTrigSA != null) {
             payingTrigSA.setHostCard(host);
         }
+    }
+
+    public final StaticAbility copyForSnapshot(final IEntityMap map) {
+        if (getKeyword() != null) {
+            throw new IllegalStateException("Cannot snapshot keyword-granted static provenance: " + this);
+        }
+        final Card source = getHostCard();
+        final Card host = source.getGamePieceType() == forge.card.GamePieceType.EFFECT
+                ? map.mapHistoricalCard(source) : map.map(source);
+        final StaticAbility result = copy(host, true, true);
+        copySnapshotState(result, map, card -> card.getId() == source.getId() ? host : map.map(card));
+        result.ignoreEffectCards = map.mapCollection(ignoreEffectCards);
+        result.ignoreEffectPlayers = map.mapList(ignoreEffectPlayers);
+        result.view = null;
+        return result;
+    }
+
+    public void remapForSnapshot(final IEntityMap map, final java.util.function.Function<Mana, Mana> copyMana,
+            final java.util.function.Function<Card, Card> copyLki, final Map<SpellAbility, SpellAbility> copies) {
+        remapSnapshotState(map);
+        ignoreEffectCards = map.mapCollection(ignoreEffectCards);
+        ignoreEffectPlayers = map.mapList(ignoreEffectPlayers);
+        if (payingTrigSA != null) {
+            payingTrigSA = payingTrigSA.copyForSnapshot(map, copyMana, copyLki, copies);
+        }
+        view = null;
     }
 
     public final StaticAbility copy(Card newHost, boolean lki) {

@@ -1480,6 +1480,15 @@ public class Game {
         globalDamageHistory.add(cdh);
         damageThisTurnLKI.put(dmg, Pair.of(source, target));
     }
+
+    public void copyGlobalDamageHistoryForSnapshot(final IEntityMap map,
+            final java.util.function.Function<Card, Card> copyLki,
+            final Map<CardDamageHistory, CardDamageHistory> copies) {
+        for (final CardDamageHistory history : globalDamageHistory) {
+            history.copyForSnapshot(this, map, copyLki, copies);
+        }
+    }
+
     public void clearGlobalDamageHistory() {
         globalDamageHistory.clear();
         damageThisTurnLKI.clear();

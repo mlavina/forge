@@ -13,18 +13,26 @@ import forge.game.ability.effects.DetachedCardEffect;
 import forge.game.card.*;
 import forge.game.card.token.TokenInfo;
 import forge.game.combat.Combat;
+import forge.game.combat.AttackingBand;
+import forge.game.combat.CombatLki;
+import forge.game.keyword.KeywordInterface;
 import forge.game.mana.Mana;
 import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.player.RegisteredPlayer;
+import forge.game.replacement.ReplacementEffect;
+import forge.game.spellability.AbilityManaPart;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.TriggerType;
+import forge.game.trigger.Trigger;
 import forge.game.zone.PlayerZoneBattlefield;
+import forge.game.zone.Zone;
 import forge.game.zone.ZoneType;
 import forge.item.PaperCard;
+import forge.util.collect.FCollection;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -52,7 +60,11 @@ public class GameCopier {
     private GameSnapshot snapshot = null;
     /** Copy the spells on the stack too (see {@link GameSimulator#COPY_STACK}); decided per copier. */
     private boolean copyStack = GameSimulator.COPY_STACK;
-    private final Map<SpellAbility, SpellAbility> stackMap = new HashMap<>();
+    private final Map<SpellAbility, SpellAbility> stackMap = new IdentityHashMap<>();
+    private final Map<Card, Card> historicalCards = new IdentityHashMap<>();
+    private final Map<CardDamageHistory, CardDamageHistory> historicalDamage = new IdentityHashMap<>();
+    private final Map<SpellAbility, SpellAbility> historicalAbilities = new IdentityHashMap<>();
+    private final Map<Object, Object> snapshotReferences = new IdentityHashMap<>();
 
     public GameCopier(Game origGame) {
         this.origGame = origGame;
@@ -61,7 +73,7 @@ public class GameCopier {
         }
     }
 
-    /** Makes {@link #makeCopy} copy the spells on the stack, so that a decision with a spell on the stack can be simulated. */
+    /** Copies announced spells and their associated turn and damage history for stack-aware simulation. */
     public GameCopier withStack(final boolean copy) {
         this.copyStack = copy;
         return this;
@@ -84,6 +96,10 @@ public class GameCopier {
         playerMap = HashBiMap.create();
         cardMap = HashBiMap.create();
         stackMap.clear();
+        historicalCards.clear();
+        historicalDamage.clear();
+        historicalAbilities.clear();
+        snapshotReferences.clear();
         gameObjectMap = null;
         snapshot = null;
     }
@@ -102,6 +118,13 @@ public class GameCopier {
             // How do we advance to phase when using restores?
             return snapshot.makeCopy();
         }
+        playerMap.clear();
+        cardMap.clear();
+        stackMap.clear();
+        historicalCards.clear();
+        historicalDamage.clear();
+        historicalAbilities.clear();
+        snapshotReferences.clear();
 
         List<RegisteredPlayer> origPlayers = origGame.getMatch().getPlayers();
         List<RegisteredPlayer> newPlayers = new ArrayList<>();
@@ -144,8 +167,10 @@ public class GameCopier {
             newPlayer.setUnlimitedHandSize(origPlayer.isUnlimitedHandSize());
             newPlayer.setCrankCounter(origPlayer.getCrankCounter());
             // TODO creatureAttackedThisTurn
-            for (Mana m : origPlayer.getManaPool()) {
-                newPlayer.getManaPool().addManaNoEvent(m);
+            if (!copyStack) {
+                for (Mana m : origPlayer.getManaPool()) {
+                    newPlayer.getManaPool().addManaNoEvent(m);
+                }
             }
             playerMap.put(origPlayer, newPlayer);
         }
@@ -213,6 +238,14 @@ public class GameCopier {
             }
         }
 
+        if (copyStack) {
+            for (final Player player : origGame.getPlayers()) {
+                for (final Mana mana : player.getManaPool()) {
+                    playerMap.get(player).getManaPool().addManaNoEvent(copyPaidMana(mana, gameObjectMap));
+                }
+            }
+        }
+
         // Undo effects first before calculating them below, to avoid them applying twice.
         // The effects hold the card they came from as it was when the state was last checked, and GameAction checks
         // with the copies a zone change made ("TODO filter out old copies from zone change"): such a source is a
@@ -237,16 +270,36 @@ public class GameCopier {
             newGame.getPhaseHandler().getCombat().refreshAttackConstraints();
         }
 
-        if (copyStack)
+        if (copyStack) {
             copyStack(origGame, newGame, gameObjectMap);
+            copyDamageHistory(gameObjectMap);
+        }
 
-        // TODO update thisTurnCast
+        // TODO update thisTurnCast when the stack is not copied.
 
         if (advanceToPhase != null) {
             newGame.getPhaseHandler().devAdvanceToPhase(advanceToPhase, () -> GameSimulator.resolveStack(newGame, aiPlayer.getWeakestOpponent()));
         }
 
         return newGame;
+    }
+
+    private void copyDamageHistory(final IEntityMap map) {
+        origGame.copyGlobalDamageHistoryForSnapshot(map, card -> copySourceLKI(card, map), historicalDamage);
+        for (final Map.Entry<Card, Card> entry : cardMap.entrySet()) {
+            final Card source = entry.getKey();
+            final Card copied = entry.getValue();
+            copied.setDamageHistory(source.getDamageHistory().copyForSnapshot(origGame, map,
+                    card -> copySourceLKI(card, map), historicalDamage));
+            copied.getDamageReceivedThisTurn().clear();
+            copied.getDamageReceivedThisTurn().addAll(source.getDamageReceivedThisTurn());
+            copied.getDamageReceivedLastTurn().clear();
+            copied.getDamageReceivedLastTurn().addAll(source.getDamageReceivedLastTurn());
+        }
+        for (final Map.Entry<Player, Player> entry : playerMap.entrySet()) {
+            entry.getValue().getDamageReceivedLastTurn().clear();
+            entry.getValue().getDamageReceivedLastTurn().addAll(entry.getKey().getDamageReceivedLastTurn());
+        }
     }
 
     private void copyStack(Game origGame, Game newGame, IEntityMap map) {
@@ -258,27 +311,472 @@ public class GameCopier {
         }
         Collections.reverse(entries);
         for (SpellAbilityStackInstance origEntry : entries) {
-            SpellAbility origSa = origEntry.getSpellAbility();
-            Card origHostCard = origSa.getHostCard();
-            Card newCard = map.map(origHostCard);
-            SpellAbility newSa = null;
-            if (origSa.isSpell()) {
-                newSa = findSAInCard(origSa, newCard);
+            final SpellAbility origSa = origEntry.getSpellAbility();
+            if (!origSa.isSpell()) {
+                throw new IllegalStateException("Cannot snapshot non-spell stack entry: " + origSa);
             }
-            if (newSa != null) {
-                newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
-                try {
-                    SpellAbilityChoiceCopier.copyTargets(origSa, newSa, map::map);
-                } catch (final RuntimeException e) {
-                    // a target that is not in the copy (it left the game meanwhile): leave this entry out rather
-                    // than lose the whole copy
-                    clearTargets(newSa);
-                    continue;
+            final SpellAbility newSa = origSa.copyForSnapshot(map, mana -> copyPaidMana(mana, map),
+                    card -> copySourceLKI(card, map));
+            final Card original = origSa.getHostCard();
+            final Card copied = newSa.getHostCard();
+            if (original.getCastSA() != null) {
+                if (!original.getCastSA().equals(origSa)) {
+                    throw new IllegalStateException("Cannot snapshot different cast state: " + origSa);
                 }
-                newGame.getStack().add(newSa);
-                stackMap.put(origSa, newSa);
+                if (original.getCastSA() == origSa) {
+                    copied.setCastSA(newSa);
+                } else {
+                    final SpellAbility cast = original.getCastSA();
+                    final Card castSource = cast.getHostCard();
+                    final Card castHost = copySourceLKI(castSource, map);
+                    copied.setCastSA(cast.copyForSnapshot(historicalSourceMap(castSource, castHost, map),
+                            mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), historicalAbilities));
+                }
             }
-        } 
+            if (original.getCastFrom() != null) {
+                final Zone from = original.getCastFrom();
+                copied.setCastFrom(from.is(ZoneType.Stack) ? newGame.getStackZone()
+                        : map.map(from.getPlayer()).getZone(from.getZoneType()));
+            }
+            newGame.getStack().restoreSpellForSnapshot(newSa, false);
+            stackMap.put(origSa, newSa);
+        }
+        for (final SpellAbility cast : origGame.getStack().getSpellsCastThisTurn()) {
+            final Card source = cast.getHostCard();
+            final Card copied = copySourceLKI(source, map);
+            if (source.getCastSA() == cast) {
+                newGame.getStack().getSpellsCastThisTurn().add(copied.getCastSA());
+                continue;
+            }
+            final IEntityMap castMap = historicalSourceMap(source, copied, map);
+            newGame.getStack().getSpellsCastThisTurn().add(cast.copyForSnapshot(castMap,
+                    mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), historicalAbilities));
+        }
+        for (final Card cast : origGame.getStack().getSpellsCastLastTurn()) {
+            newGame.getStack().getSpellsCastLastTurn().add(copySourceLKI(cast, map));
+        }
+        for (final SpellAbility activated : origGame.getStack().getAbilityActivatedThisTurn()) {
+            final Card source = activated.getHostCard();
+            // Event provenance needs LKI trait IDs; ordinary activations can retain their live host.
+            final Card copied = activated.isTrigger() || activated.isReplacementAbility()
+                    ? copySourceLKI(source, map) : map.mapHistoricalCard(source);
+            final IEntityMap activatedMap = historicalSourceMap(source, copied, map);
+            newGame.getStack().getAbilityActivatedThisTurn().add(activated.copyForSnapshot(activatedMap,
+                    mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), historicalAbilities));
+        }
+        newGame.getStack().restoreMaxDistinctSourcesForSnapshot(origGame.getStack().getMaxDistinctSources());
+        newGame.getAction().checkStaticAbilities(false);
+        newGame.getTriggerHandler().resetActiveTriggers();
+    }
+
+    private Card copySourceLKI(final Card source, final IEntityMap map) {
+        if (source == null) {
+            return null;
+        }
+        final Card cached = historicalCards.get(source);
+        if (cached != null) {
+            return cached;
+        }
+        if (source instanceof DetachedCardEffect
+                || source.hasPerpetual() || source.hasMergedCard() || source.isMutated()
+                || !source.getChangedCardTraits().isEmpty()
+                || !source.getChangedCardTraitsByText().isEmpty()
+                || source.getChangedCardKeywords().values().stream().anyMatch(change -> change.hasTraits()
+                        || !change.getRemovedKeywordInstances().isEmpty())
+                || !source.getChangedCardKeywordsByText().isEmpty()
+                || !source.getChangedTextColorWords().isEmpty() || !source.getChangedTextTypeWords().isEmpty()
+                || source.getEffectSource() != null && source.getGamePieceType() != forge.card.GamePieceType.EFFECT
+                || source.getMeldedWith() != null
+                || source.getHaunting() != null || !source.getHauntedBy().isEmpty()
+                || source.getPrepared() != null || source.isSuspected() || source.isSaddled()
+                || source.getStoredKeywords().values().stream().anyMatch(KeywordInterface::hasTraits)
+                || !source.getStoredReplacements().isEmpty()) {
+            throw new IllegalStateException("Cannot snapshot complex source LKI: " + source
+                    + " [cloned=" + source.isCloned() + ", faceDown=" + source.isFaceDown()
+                    + ", remembered=" + source.hasRemembered() + ", chosenCard=" + source.hasChosenCard()
+                    + ", attached=" + source.isAttachedToEntity() + ", attachments=" + source.hasCardAttachments()
+                    + ", traits=" + source.getChangedCardTraits().size()
+                    + ", textTraits=" + source.getChangedCardTraitsByText().size()
+                    + ", keywords=" + source.getChangedCardKeywords().size()
+                    + ", storedKeywords=" + source.getStoredKeywords().size()
+                    + ", storedReplacements=" + source.getStoredReplacements().size()
+                    + ", effectSource=" + (source.getEffectSource() != null)
+                    + ", exiledAbility=" + (source.getExiledSA() != null) + "]");
+        }
+        final Card copied = new CardCopyService(source).getLKICopyForSnapshot(map);
+        historicalCards.put(source, copied);
+        final IEntityMap sourceMap = historicalSourceMap(source, copied, map);
+        if (!source.getCloneStates().isEmpty()) {
+            final Map<Long, CardCloneStates> cloneStates = new java.util.TreeMap<>();
+            for (final var entry : source.getCloneStates().entrySet()) {
+                cloneStates.put(entry.getKey(), entry.getValue().copy(copied, true));
+            }
+            copied.copyCloneTimestampsForSnapshot(source);
+            copied.setCloneStates(cloneStates);
+            for (final var entry : source.getCloneStates().entrySet()) {
+                final CardCloneStates original = entry.getValue();
+                final CardCloneStates clone = cloneStates.get(entry.getKey());
+                final Card origin = original.getOrigin() == source ? copied : map.mapHistoricalCard(original.getOrigin());
+                final CardTraitBase trait = original.getSource();
+                final CardTraitBase copiedTrait;
+                if (trait instanceof SpellAbility ability) {
+                    copiedTrait = (SpellAbility) sourceMap.map(ability);
+                } else if (trait instanceof StaticAbility ability) {
+                    copiedTrait = ability.copyForSnapshot(sourceMap);
+                } else if (trait instanceof Trigger trigger) {
+                    copiedTrait = sourceMap.mapTrigger(trigger);
+                } else if (trait instanceof ReplacementEffect replacement) {
+                    copiedTrait = sourceMap.mapReplacement(replacement);
+                } else {
+                    throw new IllegalStateException("Cannot snapshot clone source: " + trait);
+                }
+                clone.remapSourceForSnapshot(origin, copiedTrait);
+            }
+        }
+        copied.setZone(null);
+        final Map<StaticAbility, StaticAbility> keywordStatics = new IdentityHashMap<>();
+        final Set<KeywordInterface> keywords = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (final var change : copied.getChangedCardKeywords().values()) {
+            keywords.addAll(change.getKeywords());
+        }
+        keywords.addAll(copied.getStoredKeywords().values());
+        for (final KeywordInterface keyword : keywords) {
+            if (keyword.getStatic() != null) {
+                keyword.setStatic(keywordStatics.computeIfAbsent(keyword.getStatic(),
+                        ability -> ability.copyForSnapshot(sourceMap)));
+            }
+        }
+        final CardCollection attachments = new CardCollection();
+        for (final Card attachment : source.getAllAttachedCards()) {
+            attachments.add(copySourceLKI(attachment, map));
+        }
+        copied.setAttachedCards(attachments);
+        final GameEntity attachedTo = source.getEntityAttachedTo();
+        if (attachedTo instanceof Card card) {
+            copied.setEntityAttachedTo(copySourceLKI(card, map));
+        } else {
+            copied.setEntityAttachedTo(map.map(attachedTo));
+        }
+        if (source.getLastKnownZone() != null) {
+            final Zone zone = source.getLastKnownZone();
+            copied.setLastKnownZone(zone.is(ZoneType.Stack) ? map.getGame().getStackZone()
+                    : map.map(zone.getPlayer()).getZone(zone.getZoneType()));
+        }
+        copied.setController(map.map(source.getController()), source.getGameTimestamp());
+        copied.setGameTimestamp(source.getGameTimestamp());
+        copied.setName(source.getName());
+        copied.setType(new CardType(source.getType()));
+        copied.setColor(source.getColor());
+        copied.setLKICMC(source.getCMC());
+        copied.setBasePower(source.getCurrentPower());
+        copied.setBaseToughness(source.getCurrentToughness());
+        copied.setPTBoost(source.getPTBoostTable());
+        copied.setCounters(HashMultiset.create(source.getCounters()));
+        copied.setTapped(source.isTapped());
+        copied.setSVars(source.getSVars());
+        copied.setCopiedPermanent(copyLinkedCard(source.getCopiedPermanent(), map));
+        copied.setExiledWith(copyLinkedCard(source.getExiledWith(), map));
+        if (source.getEffectSourceAbility() != null) {
+            copied.setEffectSource(source.getEffectSourceAbility().copyForSnapshot(sourceMap,
+                    mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), historicalAbilities));
+        } else if (source.getEffectSource() != null) {
+            copied.setEffectSource(map.mapHistoricalCard(source.getEffectSource()));
+        }
+        for (final Object remembered : source.getRemembered()) {
+            if (remembered instanceof Card card) {
+                copied.addRemembered(card == source ? copied : map.mapHistoricalCard(card));
+            } else if (remembered instanceof Player player) {
+                copied.addRemembered(map.map(player));
+            } else if (remembered instanceof String || remembered instanceof Integer
+                    || remembered instanceof Long || remembered instanceof Boolean || remembered instanceof Enum<?>) {
+                copied.addRemembered(remembered);
+            } else {
+                throw new IllegalStateException("Cannot snapshot remembered card object: " + remembered);
+            }
+        }
+        for (final Card card : source.getExiledCards()) {
+            copied.addExiledCard(copyLinkedCard(card, map));
+        }
+        for (final Card card : source.getImprintedCards()) {
+            copied.addImprintedCard(copyLinkedCard(card, map));
+        }
+        final CardCollection chosenCards = new CardCollection();
+        for (final Card card : source.getChosenCards()) {
+            chosenCards.add(card == source ? copied : copyLinkedCard(card, map));
+        }
+        copied.setChosenCards(chosenCards);
+        copied.getBlockedThisTurn().clear();
+        for (final Card card : source.getBlockedThisTurn()) {
+            copied.getBlockedThisTurn().add(copySourceLKI(card, map));
+        }
+        copied.getBlockedByThisTurn().clear();
+        for (final Card card : source.getBlockedByThisTurn()) {
+            copied.getBlockedByThisTurn().add(copySourceLKI(card, map));
+        }
+        copied.setPromisedGift(map.map(source.getPromisedGift()));
+        if (source.getManifestedSA() != null) {
+            copied.setManifested((SpellAbility) sourceMap.map(source.getManifestedSA()));
+        }
+        if (source.getCloakedSA() != null) {
+            copied.setCloaked((SpellAbility) sourceMap.map(source.getCloakedSA()));
+        }
+        copied.setChosenPlayer(map.map(source.getChosenPlayer()));
+        copied.setChosenDirection(source.getChosenDirection());
+        for (final String type : source.getNotedTypes()) {
+            copied.addNotedType(type);
+        }
+        copied.setPhasedOut(map.map(source.getPhasedOut()));
+        copied.setExiledBy(map.map(source.getExiledBy()));
+        if (source.getExiledSA() != null) {
+            copied.setExiledSA((SpellAbility) sourceMap.map(source.getExiledSA()));
+        }
+        copied.getGoadMap().replaceAll((timestamp, player) -> map.map(player));
+        if (source.getCastFrom() != null) {
+            final Zone castFrom = source.getCastFrom();
+            copied.setCastFrom(castFrom.is(ZoneType.Stack) ? map.getGame().getStackZone()
+                    : map.map(castFrom.getPlayer()).getZone(castFrom.getZoneType()));
+        }
+        final CombatLki combat = source.getCombatLKI();
+        if (combat != null) {
+            final FCollection<AttackingBand> bands = new FCollection<>();
+            for (AttackingBand originalBand : combat.relatedBands) {
+                final List<Card> attackers = new ArrayList<>();
+                for (Card attacker : originalBand.getAttackers()) {
+                    attackers.add(copySourceLKI(attacker, map));
+                }
+                final AttackingBand band = new AttackingBand(attackers);
+                if (originalBand.isBlocked() != null) {
+                    band.setBlocked(originalBand.isBlocked());
+                }
+                bands.add(band);
+            }
+            copied.setCombatLKI(new CombatLki(combat.isAttacker, bands));
+        }
+        copied.setDamageHistory(source.getDamageHistory().copyForSnapshot(source.getGame(), sourceMap,
+                card -> copySourceLKI(card, map), historicalDamage));
+        copied.getDamageReceivedLastTurn().addAll(source.getDamageReceivedLastTurn());
+        // LKI trait copies retain ability IDs; activation tables refer to those same traits by ID.
+        final Map<SpellAbility, SpellAbility> abilityCopies = new HashMap<>();
+        for (final CardStateName state : copied.getStates()) {
+            copied.getOriginalState(state).remapForSnapshot(sourceMap,
+                    mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), abilityCopies);
+        }
+        for (final CardCloneStates states : copied.getCloneStates().values()) {
+            for (final CardState state : states.values()) {
+                state.remapForSnapshot(sourceMap,
+                        mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), abilityCopies);
+            }
+        }
+        copied.remapCounterStaticsForSnapshot(sourceMap,
+                mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), abilityCopies);
+        copyActivationHistory(source.getAbilityActivatedThisTurn(), copied.getAbilityActivatedThisTurn(),
+                sourceMap, map, abilityCopies);
+        copyActivationHistory(source.getAbilityActivatedThisGame(), copied.getAbilityActivatedThisGame(),
+                sourceMap, map, abilityCopies);
+        copyActivationHistory(source.getAbilityResolvedThisTurn(), copied.getAbilityResolvedThisTurn(),
+                sourceMap, map, abilityCopies);
+        if (source.getCastSA() != null) {
+            final Map<SpellAbility, SpellAbility> castCopies = source.getCastSA().getHostCard() == source
+                    ? historicalAbilities : new IdentityHashMap<>();
+            copied.setCastSA(source.getCastSA().copyForSnapshot(sourceMap,
+                    mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), castCopies));
+        }
+        return copied;
+    }
+
+    private IEntityMap historicalSourceMap(final Card source, final Card copied, final IEntityMap map) {
+        return new IEntityMap() {
+            @Override
+            public Game getGame() {
+                return map.getGame();
+            }
+
+            @Override
+            public GameObject map(final GameObject object) {
+                if (object == source || object == copied) {
+                    return copied;
+                }
+                if (object instanceof Card card) {
+                    return map.mapHistoricalCard(card);
+                }
+                if (object instanceof SpellAbility ability) {
+                    final Object reference = snapshotReferences.get(ability);
+                    if (reference instanceof SpellAbility result) {
+                        return result;
+                    }
+                    final SpellAbility stacked = stackMap.get(ability);
+                    if (stacked != null) {
+                        return stacked;
+                    }
+                    final SpellAbility cached = historicalAbilities.get(ability);
+                    if (cached != null) {
+                        return cached;
+                    }
+                    final Card abilitySource = ability.getHostCard();
+                    final Card abilityHost = copySourceLKI(abilitySource, map);
+                    return ability.copyForSnapshot(historicalSourceMap(abilitySource, abilityHost, map),
+                            mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), historicalAbilities);
+                }
+                return map.map(object);
+            }
+
+            @Override
+            public Card mapPaidCard(final Card card) {
+                return map.mapPaidCard(card);
+            }
+
+            @Override
+            public Card mapHistoricalCard(final Card card) {
+                return map.mapHistoricalCard(card);
+            }
+
+            @Override
+            public Map<Object, Object> snapshotReferences() {
+                return map.snapshotReferences();
+            }
+
+            @Override
+            public Trigger mapTrigger(final Trigger trigger) {
+                final Card originalHost = trigger.getHostCard();
+                final Card host = (Card) map(originalHost);
+                final CardState corresponding = correspondingTraitState(originalHost, host, trigger);
+                if (corresponding != null) {
+                    for (final Trigger candidate : corresponding.getTriggers()) {
+                        if (candidate.getId() == trigger.getId()) {
+                            return candidate;
+                        }
+                    }
+                    throw new IllegalStateException("Cannot snapshot trigger in its corresponding state: " + trigger);
+                }
+                Trigger match = null;
+                for (final CardState state : statesOfCard(host)) {
+                    for (final Trigger candidate : state.getTriggers()) {
+                        if (candidate.getId() == trigger.getId()) {
+                            if (match != null && match != candidate) {
+                                throw new IllegalStateException("Ambiguous trigger provenance: " + trigger);
+                            }
+                            match = candidate;
+                        }
+                    }
+                }
+                if (match != null) {
+                    return match;
+                }
+                throw new IllegalStateException("Cannot snapshot trigger provenance: " + trigger);
+            }
+
+            @Override
+            public ReplacementEffect mapReplacement(final ReplacementEffect replacement) {
+                final Card originalHost = replacement.getHostCard();
+                final Card host = (Card) map(originalHost);
+                final CardState corresponding = correspondingTraitState(originalHost, host, replacement);
+                if (corresponding != null) {
+                    final ReplacementEffect candidate = corresponding.getReplacementEffect(replacement.getId());
+                    if (candidate != null) {
+                        return candidate;
+                    }
+                    throw new IllegalStateException("Cannot snapshot replacement in its corresponding state: " + replacement);
+                }
+                ReplacementEffect match = null;
+                for (final CardState state : statesOfCard(host)) {
+                    final ReplacementEffect candidate = state.getReplacementEffect(replacement.getId());
+                    if (candidate != null) {
+                        if (match != null && match != candidate) {
+                            throw new IllegalStateException("Ambiguous replacement provenance: " + replacement);
+                        }
+                        match = candidate;
+                    }
+                }
+                if (match != null) {
+                    return match;
+                }
+                throw new IllegalStateException("Cannot snapshot replacement provenance: " + replacement);
+            }
+        };
+    }
+
+    private static CardState correspondingTraitState(final Card source, final Card copied, final CardTraitBase trait) {
+        for (final CardStateName name : source.getStates()) {
+            if (containsTraitByIdentity(source.getOriginalState(name), trait)) {
+                return copied.getOriginalState(name);
+            }
+        }
+        for (final var layer : source.getCloneStates().entrySet()) {
+            final CardCloneStates copiedLayer = copied.getCloneStates().get(layer.getKey());
+            if (copiedLayer == null) {
+                continue;
+            }
+            for (final var state : layer.getValue().entrySet()) {
+                if (containsTraitByIdentity(state.getValue(), trait)) {
+                    return copiedLayer.get(state.getKey());
+                }
+            }
+        }
+        if (containsTraitByIdentity(source.getCurrentState(), trait)) {
+            return copied.getCurrentState();
+        }
+        return null;
+    }
+
+    private static boolean containsTraitByIdentity(final CardState state, final CardTraitBase trait) {
+        if (trait instanceof Trigger) {
+            return state.getTriggers().stream().anyMatch(candidate -> candidate == trait);
+        }
+        return state.getReplacementEffects().stream().anyMatch(candidate -> candidate == trait);
+    }
+
+    private static Set<CardState> statesOfCard(final Card card) {
+        final Set<CardState> states = Sets.newLinkedHashSet();
+        states.add(card.getCurrentState());
+        for (final CardStateName name : card.getStates()) {
+            states.add(card.getOriginalState(name));
+        }
+        for (final CardCloneStates clone : card.getCloneStates().values()) {
+            states.addAll(clone.values());
+        }
+        return states;
+    }
+
+    private Card copyLinkedCard(final Card card, final IEntityMap map) {
+        if (card == null) {
+            return null;
+        }
+        return card.isLKI() ? copySourceLKI(card, map) : map.mapHistoricalCard(card);
+    }
+
+    private void copyActivationHistory(final ActivationTable source, final ActivationTable destination,
+            final IEntityMap sourceMap, final IEntityMap map, final Map<SpellAbility, SpellAbility> abilities) {
+        for (final var cell : source.cellSet()) {
+            final SpellAbility ability = cell.getRowKey().copyForSnapshot(sourceMap,
+                    mana -> copyPaidMana(mana, map), card -> copySourceLKI(card, map), abilities);
+            final java.util.Optional<StaticAbility> grantor = cell.getColumnKey()
+                    .map(staticAbility -> staticAbility.copyForSnapshot(sourceMap));
+            final Multiset<Player> activators = HashMultiset.create();
+            for (final Multiset.Entry<Player> entry : cell.getValue().entrySet()) {
+                activators.add(map.map(entry.getElement()), entry.getCount());
+            }
+            destination.put(ability, grantor, activators);
+        }
+    }
+
+    private Mana copyPaidMana(final Mana mana, final IEntityMap map) {
+        final Card copied = copySourceLKI(mana.getSourceCard(), map);
+        final AbilityManaPart part = mana.getManaAbility();
+        final AbilityManaPart copiedPart;
+        if (part == null) {
+            copiedPart = null;
+        } else {
+            final SpellAbility sourceAbility = part.getSourceSA();
+            if (sourceAbility == null) {
+                copiedPart = part.copyForSnapshot(copied, copied);
+            } else {
+                final IEntityMap sourceMap = historicalSourceMap(sourceAbility.getHostCard(), copied, map);
+                copiedPart = part.copyForSnapshot(copied,
+                        sourceAbility.copyForSnapshot(sourceMap, payment -> copyPaidMana(payment, map),
+                                card -> copySourceLKI(card, sourceMap)));
+            }
+        }
+        return new Mana(mana.getColor(), copied, copiedPart, map.map(mana.getPlayer()));
     }
 
     /**
@@ -290,17 +788,9 @@ public class GameCopier {
         if (c.getCloneStates().isEmpty() && c.getStates().size() == 1 && c.getCurrentStateName() == CardStateName.Original) {
             return c.getSpellAbilities();
         }
-        final Set<CardState> states = Sets.newLinkedHashSet();
-        states.add(c.getCurrentState());
-        for (final CardStateName name : c.getStates()) {
-            states.add(c.getOriginalState(name));
-        }
-        for (final CardCloneStates clone : c.getCloneStates().values()) {
-            states.addAll(clone.values());
-        }
         // by identity: SpellAbility equality goes by id, which last known information copies share
         final Set<SpellAbility> result = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (final CardState state : states) {
+        for (final CardState state : statesOfCard(c)) {
             state.getSpellAbilities().forEach(result::add);
         }
         return result;
@@ -646,6 +1136,8 @@ public class GameCopier {
         }
 
         if (zone == ZoneType.Stack) {
+            newCard.setState(c.getCurrentStateName(), false);
+            newCard.setBackSide(c.isBackSide());
             newGame.getStackZone().add(newCard);
         } else {
             zoneOwner.getZone(zone).add(newCard);
@@ -677,6 +1169,34 @@ public class GameCopier {
         @Override
         public GameObject map(GameObject o) {
             return find(o);
+        }
+
+        @Override
+        public Card mapPaidCard(final Card card) {
+            final Card live = cardMap.get(card);
+            if (live != null) {
+                return live;
+            }
+            if (card != null && card.isToken() && origGame.findById(card.getId()) == null) {
+                return copySourceLKI(card, this);
+            }
+            return find(card);
+        }
+
+        @Override
+        public Card mapHistoricalCard(final Card card) {
+            if (card == null) {
+                return null;
+            }
+            if (card.getGamePieceType() == forge.card.GamePieceType.EFFECT && !cardMap.containsKey(card)) {
+                return copySourceLKI(card, this);
+            }
+            return origGame.findById(card.getId()) == card ? map(card) : copySourceLKI(card, this);
+        }
+
+        @Override
+        public Map<Object, Object> snapshotReferences() {
+            return snapshotReferences;
         }
     }
 

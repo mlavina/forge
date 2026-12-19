@@ -41,6 +41,13 @@ public class CostDiscard extends CostPartWithList {
 
     private static final long serialVersionUID = 1L;
 
+    @Override
+    public CostDiscard copyForSnapshot() {
+        final CostDiscard result = (CostDiscard) super.copyForSnapshot();
+        result.discardedBefore = null;
+        return result;
+    }
+
     /**
      * Instantiates a new cost discard.
      *

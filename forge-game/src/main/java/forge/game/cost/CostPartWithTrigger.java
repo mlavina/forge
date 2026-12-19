@@ -24,6 +24,13 @@ public abstract class CostPartWithTrigger extends CostPartWithList {
     protected Trigger payTrig;
 
     @Override
+    public CostPartWithTrigger copyForSnapshot() {
+        final CostPartWithTrigger result = (CostPartWithTrigger) super.copyForSnapshot();
+        result.payTrig = null;
+        return result;
+    }
+
+    @Override
     protected final void handleBeforePayment(Player ai, SpellAbility ability, CardCollectionView targetCards) {
         if (payingTrigSA != null) {
             Card source = payingTrigSA.getHostCard();
