@@ -23,6 +23,7 @@ import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.TriggerType;
 import forge.game.zone.PlayerZoneBattlefield;
+import forge.game.zone.Zone;
 import forge.game.zone.ZoneType;
 import forge.item.PaperCard;
 
@@ -32,6 +33,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 public class GameCopier {
@@ -263,7 +265,19 @@ public class GameCopier {
             Card newCard = map.map(origHostCard);
             SpellAbility newSa = null;
             if (origSa.isSpell()) {
-                newSa = findSAInCard(origSa, newCard);
+                if (origSa.getAlternativeCost() != null) {
+                    newSa = findAnnouncedAlternative(origSa, newCard, map);
+                }
+                if (newSa == null) {
+                    newSa = findSAInCard(origSa, newCard);
+                    if (newSa == null) {
+                        newSa = findNormalExileCast(origSa, newCard, map);
+                    }
+                    if (origSa.getAlternativeCost() != null && (newSa == null
+                            || newSa.getAlternativeCost() != origSa.getAlternativeCost())) {
+                        System.err.println("Simulation: could not reconstruct announced alternative cast: " + origSa);
+                    }
+                }
             }
             if (newSa != null) {
                 newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
@@ -279,6 +293,135 @@ public class GameCopier {
                 stackMap.put(origSa, newSa);
             }
         } 
+    }
+
+    private static SpellAbility findNormalExileCast(final SpellAbility original, final Card copied,
+            final IEntityMap map) {
+        final var permission = original.getMayPlayOption();
+        final Zone origin = original.getHostCard().getCastFrom();
+        if (permission == null || origin == null || origin.getZoneType() != ZoneType.Exile
+                || origin.getPlayer() == null || original.getAlternativeCost() != null
+                || permission.getPayManaCost() != forge.game.card.CardPlayOption.PayManaCost.YES
+                || permission.getAltManaCost() != null || original.getGrantorStatic() != null
+                || original.getOriginalAbility() != null || original.getChosenList() != null
+                || original.getOptionalCosts().iterator().hasNext()) {
+            return null;
+        }
+        // Only a zone permission: cost changes and resolution effects need their own reconstruction.
+        if (!Set.of("Mode", "MayPlay", "Affected", "AffectedZone", "Description")
+                .containsAll(permission.getAbility().getMapParams().keySet())) {
+            return null;
+        }
+        SpellAbility match = null;
+        for (final SpellAbility candidate : copied.getAllSpellAbilities()) {
+            if (candidate.isSpell() && candidate.isBasicSpell()
+                    && candidate.getCardStateName() == original.getCardStateName()
+                    && candidate.getApi() == original.getApi()
+                    && candidate.getOriginalMapParams().equals(original.getOriginalMapParams())) {
+                if (match != null) {
+                    return null;
+                }
+                match = candidate;
+            }
+        }
+        if (match == null) {
+            return null;
+        }
+        final Player activator = map.map(original.getActivatingPlayer());
+        final SpellAbility result = SpellAbilityChoiceCopier.copyCastChoices(original, match.copy(activator), activator);
+        if (result != null) {
+            copied.setCastFrom(map.map(origin.getPlayer()).getZone(ZoneType.Exile));
+            copied.setCastSA(result);
+        }
+        return result;
+    }
+
+    private static SpellAbility findAnnouncedAlternative(final SpellAbility original, final Card copied,
+            final IEntityMap map) {
+        final Zone origin = original.getHostCard().getCastFrom();
+        if (origin == null || origin.getPlayer() == null || original.getMayPlayOption() != null
+                || original.getGrantorStatic() != null || original.getOriginalAbility() != null
+                || original.getChosenList() != null) {
+            return null;
+        }
+        final Player activator = map.map(original.getActivatingPlayer());
+        // Alternative-cost discovery checks the original zone, but the live copy must stay on the stack.
+        final Card probe = CardCopyService.getLKICopy(copied);
+        probe.setLastKnownZone(map.map(origin.getPlayer()).getZone(origin.getZoneType()));
+        final List<SpellAbility> matches = new ArrayList<>();
+        for (final SpellAbility base : probe.getAllSpellAbilities()) {
+            if (!base.isSpell() || !base.isBasicSpell()) {
+                continue;
+            }
+            for (final SpellAbility candidate : GameActionUtil.getAlternativeCosts(base, activator, false)) {
+                if (candidate.getAlternativeCost() != original.getAlternativeCost()
+                        || candidate.getApi() != original.getApi()
+                        || !candidate.getOriginalMapParams().equals(original.getOriginalMapParams())
+                        || candidate.getMayPlayOption() != null || candidate.getGrantorStatic() != null
+                        || candidate.getOriginalAbility() != null) {
+                    continue;
+                }
+                if (original.getKeyword() != null && (candidate.getKeyword() == null
+                        || !Objects.equals(original.getKeyword().getOriginal(), candidate.getKeyword().getOriginal()))) {
+                    continue;
+                }
+                matches.add(candidate);
+            }
+        }
+        if (matches.size() != 1) {
+            return null;
+        }
+        final SpellAbility candidate = matches.get(0);
+        if (!rebindAnnouncedTraits(candidate, copied)) {
+            return null;
+        }
+        candidate.setHostCard(copied);
+        final SpellAbility result = SpellAbilityChoiceCopier.copyCastChoices(original, candidate, activator);
+        if (result != null) {
+            copied.setCastFrom(map.map(origin.getPlayer()).getZone(origin.getZoneType()));
+            copied.setCastSA(result);
+        }
+        return result;
+    }
+
+    private static boolean rebindAnnouncedTraits(final SpellAbility ability, final Card copied) {
+        if (ability.getCardState() != null) {
+            final CardStateName state = ability.getCardStateName();
+            if (state == null || !copied.hasState(state)) {
+                return false;
+            }
+            ability.setCardState(copied.getState(state));
+        }
+        if (ability.getKeyword() != null) {
+            final var original = ability.getKeyword();
+            if (original.getStatic() != null) {
+                return false;
+            }
+            final var matches = copied.getKeywords().stream()
+                    .filter(k -> Objects.equals(k.getOriginal(), original.getOriginal())
+                            && k.getIdx() == original.getIdx() && k.getStatic() == null)
+                    .collect(java.util.stream.Collectors.toList());
+            if (matches.size() != 1) {
+                return false;
+            }
+            ability.setKeyword(matches.get(0));
+        }
+        if (ability.getSubAbility() != null && !rebindAnnouncedTraits(ability.getSubAbility(), copied)) {
+            return false;
+        }
+        for (final SpellAbility additional : ability.getAdditionalAbilities().values()) {
+            if (!rebindAnnouncedTraits(additional, copied)) {
+                return false;
+            }
+        }
+        for (final var list : ability.getAdditionalAbilityLists().values()) {
+            for (final SpellAbility additional : list) {
+                if (!rebindAnnouncedTraits(additional, copied)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
