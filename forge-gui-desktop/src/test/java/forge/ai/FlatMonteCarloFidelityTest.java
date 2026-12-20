@@ -326,6 +326,95 @@ public class FlatMonteCarloFidelityTest extends AITest {
         AssertJUnit.assertEquals(1, game.getStack().size());
     }
 
+    @org.testng.annotations.DataProvider
+    public Object[][] exilePermissionCasts() {
+        return new Object[][] {
+                {"Reckless Impulse", "Rally at the Hornburg", false},
+                {"Reckless Impulse", "Galvanic Blast", false},
+                {"Clockwork Percussionist", "Lightning Bolt", false},
+                {"Reckless Impulse", "Galvanic Blast", true}
+        };
+    }
+
+    @Test(dataProvider = "exilePermissionCasts")
+    public void copyResolvesNormalExilePermissionCast(final String source, final String spellName,
+            final boolean unsupportedPermission) {
+        final Game game = initAndCreateGame();
+        final Player caster = game.getPlayers().get(1);
+        final Player defender = game.getPlayers().get(0);
+        addCards("Mountain", 5, caster);
+        addCards("Swamp", 2, caster);
+        addCards("Island", 2, defender);
+        addCardToZone("Counterspell", defender, ZoneType.Hand);
+        addCardToZone(spellName, caster, ZoneType.Library);
+        addCardToZone("Forest", caster, ZoneType.Library);
+        addCardToZone("Forest", caster, ZoneType.Library);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, caster);
+        if (source.equals("Reckless Impulse")) {
+            addCardToZone(source, caster, ZoneType.Hand);
+            game.getAction().checkStateEffects(true);
+            castFromHand(game, caster, source, null);
+            game.getStack().resolveStack();
+        } else {
+            addCard(source, caster);
+            addCardToZone("Deadly Dispute", caster, ZoneType.Hand);
+            game.getAction().checkStateEffects(true);
+            castFromHand(game, caster, "Deadly Dispute", null);
+            game.getAction().checkStateEffects(true);
+            game.getStack().addAllTriggeredAbilitiesToStack();
+            AssertJUnit.assertEquals(2, game.getStack().size());
+            game.getStack().resolveStack();
+            game.getStack().resolveStack();
+        }
+        game.getAction().checkStateEffects(true);
+        final Card exiled = caster.getCardsIn(ZoneType.Exile).stream()
+                .filter(card -> card.getName().equals(spellName)).findFirst().get();
+        final var cast = forge.game.GameActionUtil.getMayPlaySpellOptions(
+                exiled.getFirstSpellAbility(), exiled, caster, false).stream()
+                .filter(ability -> ability.getMayPlay() != null).findFirst().get();
+        cast.setActivatingPlayer(caster);
+        if (cast.usesTargeting()) {
+            cast.getTargets().add(defender);
+        }
+        ((PlayerControllerAi) caster.getController()).playChosenSpellAbility(cast);
+        AssertJUnit.assertEquals(1, game.getStack().size());
+        final var announced = game.getStack().peekAbility();
+        if (unsupportedPermission) {
+            announced.getMayPlay().getMapParams().put("ReplaceGraveyard", "Exile");
+        }
+        final Game copy = new forge.ai.simulation.GameCopier(game).withStack(true).makeCopy();
+        if (unsupportedPermission) {
+            AssertJUnit.assertEquals("complex permissions retain the old path", 0, copy.getStack().size());
+            return;
+        }
+        AssertJUnit.assertEquals(1, copy.getStack().size());
+        AssertJUnit.assertEquals(ZoneType.Exile, copy.getStack().peekAbility().getHostCard().getCastFrom().getZoneType());
+        copy.getStack().resolveStack();
+        if (spellName.equals("Rally at the Hornburg")) {
+            AssertJUnit.assertEquals(2, copy.getPlayer(caster.getId()).getCreaturesInPlay().size());
+        } else {
+            AssertJUnit.assertEquals(spellName.equals("Galvanic Blast") ? 18 : 17,
+                    copy.getPlayer(defender.getId()).getLife());
+        }
+        AssertJUnit.assertEquals(20, defender.getLife());
+        AssertJUnit.assertEquals(1, game.getStack().size());
+
+        final var counter = defender.getCardsIn(ZoneType.Hand).stream()
+                .filter(card -> card.getName().equals("Counterspell")).findFirst().get().getFirstSpellAbility();
+        counter.setActivatingPlayer(defender);
+        counter.getTargets().add(announced);
+        final GameSimulator response = new GameSimulator(game, defender, true);
+        AssertJUnit.assertTrue(response.applySpellAbility(counter, false));
+        final Game responseGame = response.getSimulatedGameState();
+        AssertJUnit.assertEquals(2, responseGame.getStack().size());
+        responseGame.getStack().resolveStack();
+        AssertJUnit.assertEquals(0, responseGame.getStack().size());
+        AssertJUnit.assertEquals(20, responseGame.getPlayer(defender.getId()).getLife());
+        AssertJUnit.assertTrue(responseGame.getPlayer(caster.getId()).getCardsIn(ZoneType.Graveyard).stream()
+                .anyMatch(card -> card.getName().equals(spellName)));
+        AssertJUnit.assertEquals(1, game.getStack().size());
+    }
+
     private static void castAlternative(final Game game, final Player p, final String name,
             final java.util.function.Predicate<forge.game.spellability.SpellAbility> alternative, final Card target) {
         final PlayerControllerAi controller = (PlayerControllerAi) p.getController();

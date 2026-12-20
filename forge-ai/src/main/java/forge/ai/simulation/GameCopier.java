@@ -270,6 +270,9 @@ public class GameCopier {
                 }
                 if (newSa == null) {
                     newSa = findSAInCard(origSa, newCard);
+                    if (newSa == null) {
+                        newSa = findNormalExileCast(origSa, newCard, map);
+                    }
                     if (origSa.getAlternativeCost() != null && (newSa == null
                             || newSa.getAlternativeCost() != origSa.getAlternativeCost())) {
                         System.err.println("Simulation: could not reconstruct announced alternative cast: " + origSa);
@@ -290,6 +293,47 @@ public class GameCopier {
                 stackMap.put(origSa, newSa);
             }
         } 
+    }
+
+    private static SpellAbility findNormalExileCast(final SpellAbility original, final Card copied,
+            final IEntityMap map) {
+        final var permission = original.getMayPlayOption();
+        final Zone origin = original.getHostCard().getCastFrom();
+        if (permission == null || origin == null || origin.getZoneType() != ZoneType.Exile
+                || origin.getPlayer() == null || original.getAlternativeCost() != null
+                || permission.getPayManaCost() != forge.game.card.CardPlayOption.PayManaCost.YES
+                || permission.getAltManaCost() != null || original.getGrantorStatic() != null
+                || original.getOriginalAbility() != null || original.getChosenList() != null
+                || original.getOptionalCosts().iterator().hasNext()) {
+            return null;
+        }
+        // Only a zone permission: cost changes and resolution effects need their own reconstruction.
+        if (!Set.of("Mode", "MayPlay", "Affected", "AffectedZone", "Description")
+                .containsAll(permission.getAbility().getMapParams().keySet())) {
+            return null;
+        }
+        SpellAbility match = null;
+        for (final SpellAbility candidate : copied.getAllSpellAbilities()) {
+            if (candidate.isSpell() && candidate.isBasicSpell()
+                    && candidate.getCardStateName() == original.getCardStateName()
+                    && candidate.getApi() == original.getApi()
+                    && candidate.getOriginalMapParams().equals(original.getOriginalMapParams())) {
+                if (match != null) {
+                    return null;
+                }
+                match = candidate;
+            }
+        }
+        if (match == null) {
+            return null;
+        }
+        final Player activator = map.map(original.getActivatingPlayer());
+        final SpellAbility result = SpellAbilityChoiceCopier.copyCastChoices(original, match.copy(activator), activator);
+        if (result != null) {
+            copied.setCastFrom(map.map(origin.getPlayer()).getZone(ZoneType.Exile));
+            copied.setCastSA(result);
+        }
+        return result;
     }
 
     private static SpellAbility findAnnouncedAlternative(final SpellAbility original, final Card copied,
