@@ -156,6 +156,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          short_commit="$(git rev-parse --short=12 HEAD)"
+          build_time="$(cat upload/build.txt)"
+          tag="android-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" \
+            upload/forge-android-test-signed-aligned.apk upload/assets.zip upload/cardsfolder.zip \
+            upload/assets.manifest.gz upload/version.txt upload/build.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$commit" --prerelease \
+            --title "Android test build ($build_time UTC, $short_commit)" \
+            --notes "Android test build from commit $commit."
+
+          # Existing installations download from this fixed tag.
           if ! gh release view android-test --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create android-test --repo "$GITHUB_REPOSITORY" --target android-staging \
               --prerelease --title 'Android test build' \
@@ -166,4 +178,5 @@ jobs:
             upload/assets.manifest.gz upload/version.txt
           gh release upload android-test --repo "$GITHUB_REPOSITORY" --clobber upload/build.txt
           gh release edit android-test --repo "$GITHUB_REPOSITORY" \
-            --title "Android test build ($(cat upload/build.txt) UTC, $(git rev-parse --short=12 HEAD))"
+            --title "Android test build (latest: $build_time UTC, $short_commit)" \
+            --notes "Latest compatibility channel for installed test builds. This build is also available as release $tag."
