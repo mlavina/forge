@@ -160,6 +160,25 @@ public class DamageAllAiTest extends AITest {
     }
 
     @Test
+    public void aPumpResolvingBeforeBoltKeepsTheSourceFromBeingDiscounted() {
+        setUp(1);
+        addCard("Voldaren Epicure", opponent);
+        boltAtSource();
+        spellTargeting("Giant Growth", source);
+        assertDecision(false);
+    }
+
+    @Test
+    public void multipleDamageSpellsCanStillKillTheSourceAfterAPump() {
+        setUp(1);
+        addCard("Voldaren Epicure", opponent);
+        boltAtSource();
+        boltAtSource();
+        spellTargeting("Giant Growth", source);
+        assertDecision(true);
+    }
+
+    @Test
     public void lethalToughnessReductionMakesTheSourceThreatened() {
         setUp(1);
         addCard("Voldaren Epicure", opponent);
@@ -203,6 +222,16 @@ public class DamageAllAiTest extends AITest {
         setUp(2);
         final Card target = addCard("Grizzly Bears", opponent);
         addCards("Grizzly Bears", 2, opponent);
+        spellTargeting("Giant Growth", target);
+        assertDecision(true);
+    }
+
+    @Test
+    public void deathtouchCanKillABigCreatureBeforeItsPumpResolves() {
+        setUp(1);
+        source.addIntrinsicKeyword("Deathtouch");
+        final Card target = addCard("Colossal Dreadmaw", opponent);
+        addCards("Colossal Dreadmaw", 2, opponent);
         spellTargeting("Giant Growth", target);
         assertDecision(true);
     }
@@ -260,6 +289,15 @@ public class DamageAllAiTest extends AITest {
     }
 
     @Test
+    public void aSacrificedCreatureIsNotAlsoCountedAsSweepCollateral() {
+        setUp(0);
+        addCard("Myr Retriever", ai);
+        addCard("Ragavan, Nimble Pilferer", opponent);
+        boltAtSource();
+        assertDecision(true);
+    }
+
+    @Test
     public void pendingPlayerDamagePreventsLethalFollowUp() {
         game = initAndCreateGame();
         ai = game.getPlayers().get(1);
@@ -288,6 +326,39 @@ public class DamageAllAiTest extends AITest {
         addCard("Swamp", ai);
         addCards("Voldaren Epicure", 4, opponent);
         assertDecision(true);
+    }
+
+    @Test
+    public void infectDamagesPlayersWithPoisonRatherThanLifeLoss() {
+        game = initAndCreateGame();
+        ai = game.getPlayers().get(1);
+        opponent = game.getPlayers().get(0);
+        ai.setLife(1, null);
+        source = addCard("Pestilence", ai);
+        source.addIntrinsicKeyword("Infect");
+        damage = source.getSpellAbilities().stream().filter(sa -> sa.getApi() == ApiType.DamageAll)
+                .findFirst().orElseThrow();
+        damage.setActivatingPlayer(ai);
+        addCards("Swamp", 3, ai);
+        addCards("Grizzly Bears", 3, opponent);
+        assertDecision(true);
+    }
+
+    @Test
+    public void pendingPoisonDamagePreventsASuicidalFollowUp() {
+        game = initAndCreateGame();
+        ai = game.getPlayers().get(1);
+        opponent = game.getPlayers().get(0);
+        ai.setPoisonCounters(8, opponent);
+        source = addCard("Pestilence", ai);
+        source.addIntrinsicKeyword("Infect");
+        damage = source.getSpellAbilities().stream().filter(sa -> sa.getApi() == ApiType.DamageAll)
+                .findFirst().orElseThrow();
+        damage.setActivatingPlayer(ai);
+        addCards("Swamp", 3, ai);
+        addCards("Grizzly Bears", 3, opponent);
+        pendingActivation();
+        assertDecision(false);
     }
 
     @Test
@@ -335,6 +406,31 @@ public class DamageAllAiTest extends AITest {
         setUp(1);
         source.addIntrinsicKeyword("Deathtouch");
         addCards("Craw Wurm", 3, opponent);
+        assertDecision(true);
+    }
+
+    @Test
+    public void witherKillsIndestructibleCreaturesByReducingToughness() {
+        setUp(3);
+        for (int i = 0; i < 3; i++) {
+            addCard("Grizzly Bears", opponent).addIntrinsicKeyword("Indestructible");
+        }
+        assertDecision(false);
+        source.addIntrinsicKeyword("Wither");
+        assertDecision(true);
+        pendingActivation();
+        assertDecision(true);
+        pendingActivation();
+        assertDecision(false);
+    }
+
+    @Test
+    public void pendingWitherMakesAnIndestructibleSourceDyingAnyway() {
+        setUp(1);
+        source.addIntrinsicKeyword("Wither");
+        source.addIntrinsicKeyword("Indestructible");
+        addCard("Grizzly Bears", opponent);
+        pendingActivation();
         assertDecision(true);
     }
 
@@ -444,6 +540,48 @@ public class DamageAllAiTest extends AITest {
             spellTargeting("Giant Growth", target);
             AssertJUnit.assertEquals(2, playDamageUntilPass(flatMc, 2));
             resolveStack();
+            AssertJUnit.assertEquals(0, countCardsWithName(game, "Grizzly Bears"));
+        }
+    }
+
+    @Test(timeOut = 180_000)
+    public void paidWitherActivationsRemoveIndestructibleCreaturesInBothModes() {
+        for (boolean flatMc : new boolean[] {false, true}) {
+            setUp(3);
+            source.addIntrinsicKeyword("Wither");
+            for (int i = 0; i < 3; i++) {
+                addCard("Grizzly Bears", opponent).addIntrinsicKeyword("Indestructible");
+            }
+            AssertJUnit.assertEquals(2, playDamageUntilPass(flatMc, 2));
+            resolveStack();
+            AssertJUnit.assertEquals(0, countCardsWithName(game, "Grizzly Bears"));
+        }
+    }
+
+    @Test(timeOut = 180_000)
+    public void paidInfectActivationsDealPoisonInsteadOfLosingLife() {
+        for (boolean flatMc : new boolean[] {false, true}) {
+            game = initAndCreateGame();
+            ai = game.getPlayers().get(1);
+            opponent = game.getPlayers().get(0);
+            ai.setLife(1, null);
+            source = addCard("Pestilence", ai);
+            source.addIntrinsicKeyword("Infect");
+            damage = source.getSpellAbilities().stream().filter(sa -> sa.getApi() == ApiType.DamageAll)
+                    .findFirst().orElseThrow();
+            damage.setActivatingPlayer(ai);
+            addCards("Swamp", 3, ai);
+            addCards("Grizzly Bears", 3, opponent);
+            game.AI_FLAT_MONTE_CARLO = flatMc;
+            game.getPhaseHandler().devModeSet(forge.game.phase.PhaseType.MAIN1, ai);
+            for (int i = 0; i < 2; i++) {
+                assertDecision(true);
+                AssertJUnit.assertTrue(PlaySpellAbility.playSpellAbility(ai.getController(), ai, damage));
+            }
+            assertDecision(false);
+            resolveStack();
+            AssertJUnit.assertEquals(1, ai.getLife());
+            AssertJUnit.assertEquals(2, ai.getPoisonCounters());
             AssertJUnit.assertEquals(0, countCardsWithName(game, "Grizzly Bears"));
         }
     }
