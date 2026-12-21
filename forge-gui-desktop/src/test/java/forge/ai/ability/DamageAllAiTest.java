@@ -559,7 +559,7 @@ public class DamageAllAiTest extends AITest {
     }
 
     @Test(timeOut = 180_000)
-    public void paidInfectActivationsDealPoisonInsteadOfLosingLife() {
+    public void infectChooserActuallyStacksActivationsInBothModes() {
         for (boolean flatMc : new boolean[] {false, true}) {
             game = initAndCreateGame();
             ai = game.getPlayers().get(1);
@@ -572,13 +572,7 @@ public class DamageAllAiTest extends AITest {
             damage.setActivatingPlayer(ai);
             addCards("Swamp", 3, ai);
             addCards("Grizzly Bears", 3, opponent);
-            game.AI_FLAT_MONTE_CARLO = flatMc;
-            game.getPhaseHandler().devModeSet(forge.game.phase.PhaseType.MAIN1, ai);
-            for (int i = 0; i < 2; i++) {
-                assertDecision(true);
-                AssertJUnit.assertTrue(PlaySpellAbility.playSpellAbility(ai.getController(), ai, damage));
-            }
-            assertDecision(false);
+            AssertJUnit.assertEquals("flatMc=" + flatMc, 2, playDamageUntilPass(flatMc, 2));
             resolveStack();
             AssertJUnit.assertEquals(1, ai.getLife());
             AssertJUnit.assertEquals(2, ai.getPoisonCounters());
