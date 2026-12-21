@@ -33,7 +33,7 @@ import java.util.Set;
  * and Flat Monte Carlo's mass-removal candidate gate so both see the same pending damage and activation breakpoints.
  */
 public final class RepeatableDamage {
-    private static final int MAX_ACTIVATIONS = 3;
+    private static final int MAX_ACTIVATIONS = 5;
     private static final int PROFIT_MARGIN = 200;
     private static final int PERMANENT_COST = 40;
     private static final int DEATH_DRAW_CREDIT = 120;

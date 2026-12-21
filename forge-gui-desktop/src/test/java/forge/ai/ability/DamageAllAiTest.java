@@ -123,6 +123,16 @@ public class DamageAllAiTest extends AITest {
     }
 
     @Test
+    public void fiveActivationsReachFiveToughnessOnlyWhenAffordable() {
+        setUp(4);
+        addCards("Terrus Wurm", 3, opponent);
+        assertDecision(false);
+
+        addCard("Ichor Wellspring", ai);
+        assertDecision(true);
+    }
+
+    @Test
     public void onePendingActivationCanBeFollowedByExactlyOneMore() {
         setUp(2);
         addCards("Grizzly Bears", 3, opponent);
