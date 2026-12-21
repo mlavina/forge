@@ -7,6 +7,7 @@ import forge.ai.SpellApiToAi;
 import forge.ai.simulation.FlatMonteCarloPicker;
 import forge.ai.simulation.MassRemoval;
 import forge.game.Game;
+import forge.game.ability.AbilityFactory;
 import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.cost.CostSacrifice;
@@ -53,12 +54,16 @@ public class DamageAllAiTest extends AITest {
     }
 
     private void boltAtSource() {
-        final Card bolt = addCardToZone("Lightning Bolt", opponent, ZoneType.Hand);
-        final SpellAbility spell = bolt.getFirstSpellAbility();
+        spellTargeting("Lightning Bolt", source);
+    }
+
+    private void spellTargeting(final String name, final Card target) {
+        final Card card = addCardToZone(name, opponent, ZoneType.Hand);
+        final SpellAbility spell = card.getFirstSpellAbility();
         spell.setActivatingPlayer(opponent);
-        final Card onStack = game.getAction().moveToStack(bolt, spell);
+        final Card onStack = game.getAction().moveToStack(card, spell);
         spell.setHostCard(onStack);
-        spell.getTargets().add(source);
+        spell.getTargets().add(target);
         game.getStack().add(spell);
     }
 
@@ -129,6 +134,159 @@ public class DamageAllAiTest extends AITest {
         assertDecision(false);
 
         addCard("Ichor Wellspring", ai);
+        assertDecision(true);
+    }
+
+    @Test
+    public void selfSacrificeAndLimitedAbilitiesUseExistingHeuristic() {
+        setUp(0);
+        final Card colossus = addCard("Bloodfire Colossus", ai);
+        final SpellAbility sacrifice = colossus.getSpellAbilities().stream()
+                .filter(sa -> sa.getApi() == ApiType.DamageAll).findFirst().orElseThrow();
+        AssertJUnit.assertFalse("a self-sacrifice is not repeatable", RepeatableDamage.isApplicable(sacrifice));
+        final Card wisps = addCard("Withering Wisps", ai);
+        final SpellAbility limited = wisps.getSpellAbilities().stream()
+                .filter(sa -> sa.getApi() == ApiType.DamageAll).findFirst().orElseThrow();
+        AssertJUnit.assertFalse("limited activations need their own planning", RepeatableDamage.isApplicable(limited));
+    }
+
+    @Test
+    public void aProtectedSourceIsNotDiscountedAsDyingToBolt() {
+        setUp(1);
+        source.addIntrinsicKeyword("Indestructible");
+        addCard("Voldaren Epicure", opponent);
+        boltAtSource();
+        assertDecision(false);
+    }
+
+    @Test
+    public void lethalToughnessReductionMakesTheSourceThreatened() {
+        setUp(1);
+        addCard("Voldaren Epicure", opponent);
+        spellTargeting("Disfigure", source);
+        assertDecision(true);
+    }
+
+    @Test
+    public void aDebuffDoesNotInvalidateAlreadyLethalPendingDamage() {
+        setUp(2);
+        final Card target = addCard("Voldaren Epicure", opponent);
+        addCards("Voldaren Epicure", 3, opponent);
+        pendingActivation();
+        spellTargeting("Disfigure", target);
+        assertDecision(false);
+    }
+
+    @Test
+    public void pendingDamageStillLethalAfterPumpDoesNotNeedAnotherActivation() {
+        setUp(1);
+        final Card target = addCard("Voldaren Epicure", opponent);
+        for (int i = 0; i < 4; i++) {
+            pendingActivation();
+        }
+        spellTargeting("Giant Growth", target);
+        assertDecision(false);
+    }
+
+    @Test
+    public void aPumpAbovePendingDamageDoesNotSaveTheOtherCreatures() {
+        setUp(2);
+        final Card target = addCard("Grizzly Bears", opponent);
+        addCards("Grizzly Bears", 2, opponent);
+        pendingActivation();
+        spellTargeting("Giant Growth", target);
+        assertDecision(true);
+    }
+
+    @Test
+    public void aPumpCanBeAnsweredWithMultipleActivationsBeforeItResolves() {
+        setUp(2);
+        final Card target = addCard("Grizzly Bears", opponent);
+        addCards("Grizzly Bears", 2, opponent);
+        spellTargeting("Giant Growth", target);
+        assertDecision(true);
+    }
+
+    @Test
+    public void sourceDeathIsChargedOnlyOnce() {
+        setUp(1);
+        addCards("Voldaren Epicure", 3, opponent);
+        assertDecision(true);
+    }
+
+    @Test
+    public void optionalPaidDeathDrawIsNotTreatedAsFree() {
+        setUp(0);
+        AssertJUnit.assertFalse(RepeatableDamage.hasDeathDraw(addCard("Nihil Spellbomb", ai)));
+        AssertJUnit.assertFalse(RepeatableDamage.hasDeathDraw(addCard("Grim Haruspex", ai)));
+        AssertJUnit.assertFalse(RepeatableDamage.hasDeathDraw(addCard("Rushing-Tide Zubera", ai)));
+        AssertJUnit.assertTrue(RepeatableDamage.hasDeathDraw(addCard("Ichor Wellspring", ai)));
+    }
+
+    @Test
+    public void fallbackCanStillEvaluateSelfSacrificeRemoval() {
+        setUp(0);
+        final Card colossus = addCard("Bloodfire Colossus", ai);
+        final SpellAbility ability = colossus.getSpellAbilities().stream()
+                .filter(sa -> sa.getApi() == ApiType.DamageAll).findFirst().orElseThrow();
+        ability.setActivatingPlayer(ai);
+        addCard("Mountain", ai);
+        addCards("Craw Wurm", 6, opponent);
+        game.getAction().checkStateEffects(true);
+        final var decision = new DamageAllAi().checkApiLogic(ai, ability);
+        AssertJUnit.assertTrue(decision.toString(), decision.willingToPlay());
+    }
+
+    @Test
+    public void mixedManaAndSacrificeIsNotTreatedAsIndependentlyAffordable() {
+        setUp(0);
+        final SpellAbility mixed = AbilityFactory.getAbility(
+                "AB$ DamageAll | Cost$ R Sac<1/Artifact> | ValidCards$ Creature.withoutFlying | NumDmg$ 1", source);
+        mixed.setActivatingPlayer(ai);
+        AssertJUnit.assertFalse("combined costs need coordinated payment", RepeatableDamage.isApplicable(mixed));
+    }
+
+    @Test
+    public void aSacrificePreferenceForTheSourceDoesNotHideSafeFodder() {
+        setUp(0);
+        source = addCard("Myr Retriever", ai);
+        source.setSVar("SacMe", "99");
+        damage = AbilityFactory.getAbility(
+                "AB$ DamageAll | Cost$ Sac<1/Artifact> | ValidCards$ Creature.withoutFlying | NumDmg$ 1", source);
+        damage.setActivatingPlayer(ai);
+        addCard("Ichor Wellspring", ai);
+        addCards("Voldaren Epicure", 4, opponent);
+        assertDecision(true);
+    }
+
+    @Test
+    public void pendingPlayerDamagePreventsLethalFollowUp() {
+        game = initAndCreateGame();
+        ai = game.getPlayers().get(1);
+        opponent = game.getPlayers().get(0);
+        ai.setLife(2, null);
+        source = addCard("Pestilence", ai);
+        damage = source.getSpellAbilities().stream().filter(sa -> sa.getApi() == ApiType.DamageAll)
+                .findFirst().orElseThrow();
+        damage.setActivatingPlayer(ai);
+        addCards("Swamp", 3, ai);
+        addCards("Grizzly Bears", 3, opponent);
+        pendingActivation();
+        assertDecision(false);
+    }
+
+    @Test
+    public void opponentOnlyDamageDoesNotThreatenTheAi() {
+        game = initAndCreateGame();
+        ai = game.getPlayers().get(1);
+        opponent = game.getPlayers().get(0);
+        ai.setLife(1, null);
+        source = addCard("Pestilence", ai);
+        damage = AbilityFactory.getAbility(
+                "AB$ DamageAll | Cost$ B | ValidCards$ Creature | ValidPlayers$ Opponent | NumDmg$ 1", source);
+        damage.setActivatingPlayer(ai);
+        addCard("Swamp", ai);
+        addCards("Voldaren Epicure", 4, opponent);
         assertDecision(true);
     }
 
@@ -209,6 +367,8 @@ public class DamageAllAiTest extends AITest {
         final SpellAbility ability = rats.getSpellAbilities().stream().filter(sa -> sa.getApi() == ApiType.DamageAll)
                 .findFirst().orElseThrow();
         ability.setActivatingPlayer(ai);
+        addCard("Swamp", ai);
+        addCards("Grizzly Bears", 3, opponent);
         final boolean classic = SpellApiToAi.Converter.get(ability).canPlayWithSubs(ai, ability).willingToPlay();
         AssertJUnit.assertFalse("the player must not activate for X=1 at one life", classic);
     }
@@ -260,5 +420,40 @@ public class DamageAllAiTest extends AITest {
         setUp(2);
         addCards("Grizzly Bears", 3, opponent);
         AssertJUnit.assertEquals(2, playDamageUntilPass(true, 2));
+    }
+
+    @Test(timeOut = 180_000)
+    public void paidActivationsResolveAndRemoveTheBoardInBothModes() {
+        for (boolean flatMc : new boolean[] {false, true}) {
+            setUp(3);
+            addCards("Grizzly Bears", 3, opponent);
+            AssertJUnit.assertEquals(2, playDamageUntilPass(flatMc, 2));
+            AssertJUnit.assertEquals(1, countCardsWithName(game, "Ichor Wellspring"));
+            resolveStack();
+            AssertJUnit.assertEquals(0, countCardsWithName(game, "Grizzly Bears"));
+            AssertJUnit.assertEquals(0, countCardsWithName(game, "Krark-Clan Shaman"));
+        }
+    }
+
+    @Test(timeOut = 180_000)
+    public void paidActivationsResolveBeforeThePumpInBothModes() {
+        for (boolean flatMc : new boolean[] {false, true}) {
+            setUp(2);
+            final Card target = addCard("Grizzly Bears", opponent);
+            addCards("Grizzly Bears", 2, opponent);
+            spellTargeting("Giant Growth", target);
+            AssertJUnit.assertEquals(2, playDamageUntilPass(flatMc, 2));
+            resolveStack();
+            AssertJUnit.assertEquals(0, countCardsWithName(game, "Grizzly Bears"));
+        }
+    }
+
+    private void resolveStack() {
+        int resolutions = 0;
+        while (!game.getStack().isEmpty() && resolutions++ < 10) {
+            game.getStack().resolveStack();
+            game.getAction().checkStateEffects(true);
+        }
+        AssertJUnit.assertTrue("stack must finish resolving", game.getStack().isEmpty());
     }
 }

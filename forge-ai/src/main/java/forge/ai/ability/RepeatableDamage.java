@@ -15,6 +15,7 @@ import forge.game.cost.CostPartMana;
 import forge.game.cost.CostSacrifice;
 import forge.game.keyword.Keyword;
 import forge.game.mana.ManaCostBeingPaid;
+import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
@@ -29,7 +30,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Bounded, read-only evaluation of repeatable fixed-damage sweepers. It is shared by the normal DamageAll heuristic
+ * Bounded evaluation of repeatable fixed-damage sweepers. It is shared by the normal DamageAll heuristic
  * and Flat Monte Carlo's mass-removal candidate gate so both see the same pending damage and activation breakpoints.
  */
 public final class RepeatableDamage {
@@ -37,34 +38,47 @@ public final class RepeatableDamage {
     private static final int PROFIT_MARGIN = 200;
     private static final int PERMANENT_COST = 40;
     private static final int DEATH_DRAW_CREDIT = 120;
+    private static final Set<String> SIMPLE_DEATH_TRIGGER_PARAMS = Set.of(
+            "Mode", "Origin", "Destination", "ValidCard", "Execute", "Secondary", "TriggerDescription");
+    private static final Set<String> SIMPLE_DRAW_PARAMS = Set.of(
+            "DB", "Defined", "NumCards", "SpellDescription", "StackDescription");
 
     private RepeatableDamage() {
     }
 
     public static boolean isApplicable(final SpellAbility sa) {
         if (sa == null || !sa.isActivatedAbility() || sa.isSpell() || sa.getPayCosts() == null
-                || sa.getPayCosts().hasTapCost() || sa.getPayCosts().hasXInAnyCostPart()) {
+                || sa.getPayCosts().hasTapCost() || sa.getPayCosts().hasXInAnyCostPart()
+                || sa.getRestrictions().isSorcerySpeed() || sa.getRestrictions().getLimitToCheck() != null
+                || sa.getRestrictions().getGameLimitToCheck() != null) {
             return false;
         }
         SpellAbility damage = damageNode(sa);
         if (damage == null || damage.getApi() != ApiType.DamageAll || !damage.hasParam("ValidCards")
-                || damage.usesTargeting() || "X".equals(damage.getParam("NumDmg"))) {
+                || damage.usesTargeting() || !damage.hasParam("NumDmg")
+                || !damage.getParam("NumDmg").matches("[0-9]+")) {
             return false;
         }
+        boolean sacrificeCost = false;
         for (CostPart part : sa.getPayCosts().getCostParts()) {
             if (!(part instanceof CostPartMana) && !(part instanceof CostSacrifice)) {
                 return false;
             }
+            if (part instanceof CostSacrifice sacrifice) {
+                if (sacrifice.payCostFromSource() || "All".equalsIgnoreCase(sacrifice.getAmount())) {
+                    return false;
+                }
+                sacrificeCost = true;
+            }
         }
-        return true;
+        // Joint payment needs to reserve mana sources and sacrifices in payment order.
+        return !sacrificeCost || sa.getPayCosts().getTotalMana().isZero();
     }
 
     public static boolean hasPendingActivation(final Player player) {
         for (SpellAbilityStackInstance instance : player.getGame().getStack()) {
-            for (SpellAbility node = instance.getSpellAbility(); node != null; node = node.getSubAbility()) {
-                if (node.getActivatingPlayer() == player && isApplicable(node)) {
-                    return true;
-                }
+            if (instance.getActivatingPlayer() == player && isApplicable(instance.getSpellAbility())) {
+                return true;
             }
         }
         return false;
@@ -135,15 +149,21 @@ public final class RepeatableDamage {
                 return false;
             }
             final int amount = AbilityUtils.calculateAmount(sa.getHostCard(), sacrifice.getAmount(), sa);
+            final CardCollection excluded = new CardCollection(reserved);
+            excluded.add(sa.getHostCard());
+            if (!immediateLethalRisk(ai)) {
+                for (Card card : ai.getCardsIn(ZoneType.Battlefield)) {
+                    if (card.isLand()) {
+                        excluded.add(card);
+                    }
+                }
+            }
             final CardCollection choices = ComputerUtil.chooseSacrificeType(ai, sacrifice.getType(), sa, null,
-                    false, amount, new CardCollection(reserved));
-            if (choices == null || choices.isEmpty()) {
+                    false, amount, excluded);
+            if (amount <= 0 || choices == null || choices.size() < amount) {
                 return false;
             }
             for (Card card : choices) {
-                if (card.isLand() && !immediateLethalRisk(ai) || card.equals(sa.getHostCard())) {
-                    return false;
-                }
                 reserved.add(card);
             }
         }
@@ -171,10 +191,15 @@ public final class RepeatableDamage {
             }
             final int priorDamage = stack.damage.getOrDefault(creature, 0) + creature.getDamage();
             final boolean alreadyDying = pendingDeathtouch.contains(creature)
-                    || priorDamage >= creature.getNetToughness();
+                    || priorDamage >= creature.getNetToughness()
+                    || !stack.uncertainSaved.contains(creature)
+                    && (stack.deathtouchAfterSave.contains(creature)
+                    || priorDamage + stack.damageAfterSave.getOrDefault(creature, 0)
+                    >= creature.getNetToughness() + stack.toughnessBoost.getOrDefault(creature, 0));
+            final int damagePerActivation = ComputerUtilCombat.predictDamageTo(creature, damage, source, false);
             final boolean diesAfter = pendingDeathtouch.contains(creature)
-                    || priorDamage + activations * damage >= creature.getNetToughness()
-                    || source.hasKeyword(Keyword.DEATHTOUCH) && activations > 0;
+                    || priorDamage + activations * damagePerActivation >= creature.getNetToughness()
+                    || source.hasKeyword(Keyword.DEATHTOUCH) && damagePerActivation > 0;
             if (!diesAfter || alreadyDying || ComputerUtil.possibleDamagePrevention(creature) > 0
                     || ComputerUtil.canRegenerate(creature.getController(), creature)) {
                 continue;
@@ -187,27 +212,32 @@ public final class RepeatableDamage {
             }
         }
 
-        if (!sourceThreatened && affected.contains(source) && source.isCreature()
-                && !source.hasKeyword(Keyword.INDESTRUCTIBLE) && source.getShieldCount() == 0
-                && source.getDamage() + stack.damage.getOrDefault(source, 0) + activations * damage
-                >= source.getNetToughness() && !pendingDeathtouch.contains(source)) {
-            friendlyValue += ComputerUtilCard.evaluateCreature(source);
-        }
-
         int score = enemyValue - friendlyValue;
         for (Card sacrifice : sacrifices) {
             score -= Math.max(0, PERMANENT_COST * (sacrifice.getCMC() + 1) - (hasDeathDraw(sacrifice) ? DEATH_DRAW_CREDIT : 0));
         }
         score -= manaCost(sa) * activations * 20;
 
-        if (affectsPlayers(damageAbility)) {
-            final int opponentDamage = damage * activations;
-            final int selfDamage = damage * activations;
-            final boolean opponentDies = ai.getOpponents().stream().anyMatch(p -> p.getLife() <= opponentDamage);
-            if (ai.getLife() <= selfDamage && !opponentDies) {
+        if (damageAbility.hasParam("ValidPlayers")) {
+            final var players = AbilityUtils.getDefinedPlayers(source, damageAbility.getParam("ValidPlayers"), damageAbility);
+            final int selfDamage = players.contains(ai)
+                    ? activations * ComputerUtilCombat.predictDamageTo(ai, damage, source, false) : 0;
+            if (ai.getLife() <= selfDamage + stack.playerDamage.getOrDefault(ai, 0)) {
                 return Integer.MIN_VALUE;
             }
-            score += opponentDamage * 25 - selfDamage * 25;
+            score -= selfDamage * 25;
+            for (Player opponent : ai.getOpponents()) {
+                if (players.contains(opponent)) {
+                    final int opponentDamage = activations * ComputerUtilCombat.predictDamageTo(opponent, damage, source, false);
+                    final int pending = stack.playerDamage.getOrDefault(opponent, 0);
+                    if (ai.getOpponents().size() == 1 && opponent.getLife() > pending
+                            && opponent.getLife() <= opponentDamage + pending) {
+                        score += 10000;
+                    } else {
+                        score += opponentDamage * 25;
+                    }
+                }
+            }
         }
         return score;
     }
@@ -216,22 +246,21 @@ public final class RepeatableDamage {
         return sa.getPayCosts().getTotalMana() == null ? 0 : sa.getPayCosts().getTotalMana().getCMC();
     }
 
-    private static boolean affectsPlayers(final SpellAbility sa) {
-        final String valid = sa.getParamOrDefault("ValidPlayers", "");
-        return valid.contains("Player") || valid.contains("Opponent");
-    }
-
-    private static boolean hasDeathDraw(final Card card) {
+    static boolean hasDeathDraw(final Card card) {
         for (var trigger : card.getTriggers()) {
             if (trigger.getMode() != forge.game.trigger.TriggerType.ChangesZone
-                    || !trigger.hasParam("Origin") || !trigger.getParam("Origin").contains("Battlefield")
-                    || !trigger.hasParam("Destination") || !trigger.getParam("Destination").contains("Graveyard")) {
+                    || !"Battlefield".equals(trigger.getParam("Origin"))
+                    || !"Graveyard".equals(trigger.getParam("Destination"))
+                    || !"Card.Self".equals(trigger.getParam("ValidCard"))
+                    || !SIMPLE_DEATH_TRIGGER_PARAMS.containsAll(trigger.getMapParams().keySet())) {
                 continue;
             }
-            for (SpellAbility node = trigger.ensureAbility(); node != null; node = node.getSubAbility()) {
-                if (node.getApi() == ApiType.Draw) {
-                    return true;
-                }
+            final SpellAbility node = trigger.ensureAbility();
+            if (node != null && node.getApi() == ApiType.Draw && !node.isActivatedAbility()
+                    && "TriggeredCardController".equals(node.getParam("Defined"))
+                    && "1".equals(node.getParamOrDefault("NumCards", "1"))
+                    && SIMPLE_DRAW_PARAMS.containsAll(node.getMapParams().keySet())) {
+                return true;
             }
         }
         return false;
@@ -243,16 +272,35 @@ public final class RepeatableDamage {
         final Set<Card> savedBeforeNextDamage = new HashSet<>();
         for (SpellAbilityStackInstance instance : stack) {
             for (SpellAbility node = instance.getSpellAbility(); node != null; node = node.getSubAbility()) {
-                if (node.getApi() == ApiType.DamageAll && node.hasParam("ValidCards")) {
+                if (node.getApi() == ApiType.DamageAll && node.hasParam("ValidCards") && node.hasParam("NumDmg")) {
                     state.hasPendingDamageAll = true;
                     addDamageEvent(ai, state, node, null, savedBeforeNextDamage);
                 } else if (node.getApi() == ApiType.DealDamage && node.hasParam("NumDmg")) {
                     addDamageEvent(ai, state, node, node.getTargets() == null
                             ? List.of() : node.getTargets().getTargetCards(), savedBeforeNextDamage);
                 }
+                if ((node.getApi() == ApiType.DamageAll || node.getApi() == ApiType.DealDamage)
+                        && node.hasParam("NumDmg")) {
+                    final int amount = AbilityUtils.calculateAmount(node.getHostCard(), node.getParam("NumDmg"), node);
+                    final Iterable<Player> players = node.getApi() == ApiType.DamageAll && node.hasParam("ValidPlayers")
+                            ? AbilityUtils.getDefinedPlayers(node.getHostCard(), node.getParam("ValidPlayers"), node)
+                            : node.getTargets() == null ? List.of() : node.getTargets().getTargetPlayers();
+                    for (Player player : players) {
+                        state.playerDamage.merge(player,
+                                ComputerUtilCombat.predictDamageTo(player, amount, node.getHostCard(), false), Integer::sum);
+                    }
+                }
                 if (savesCreatures(node)) {
                     final CardCollection targets = saveTargets(ai, node);
                     savedBeforeNextDamage.addAll(targets);
+                    final int boost = toughnessBoost(node);
+                    for (Card target : targets) {
+                        if (boost > 0) {
+                            state.toughnessBoost.merge(target, boost, Integer::sum);
+                        } else {
+                            state.uncertainSaved.add(target);
+                        }
+                    }
                     final Player activator = node.getActivatingPlayer();
                     if (activator != null && activator.isOpponentOf(ai)) {
                         state.savingTargets.addAll(targets);
@@ -282,30 +330,40 @@ public final class RepeatableDamage {
             }
         }
         for (Card target : targets) {
-            if (!target.isCreature() || savedBeforeDamage.contains(target)) {
+            if (!target.isCreature()) {
                 continue;
             }
-            state.damage.merge(target, amount, Integer::sum);
-            if (node.getHostCard().hasKeyword(Keyword.DEATHTOUCH)) {
-                state.deathtouch.add(target);
+            final int actual = ComputerUtilCombat.predictDamageTo(target, amount, node.getHostCard(), false);
+            if (savedBeforeDamage.contains(target)) {
+                state.damageAfterSave.merge(target, actual, Integer::sum);
+                if (actual > 0 && node.getHostCard().hasKeyword(Keyword.DEATHTOUCH)) {
+                    state.deathtouchAfterSave.add(target);
+                }
+            } else {
+                state.damage.merge(target, actual, Integer::sum);
+                if (actual > 0 && node.getHostCard().hasKeyword(Keyword.DEATHTOUCH)) {
+                    state.deathtouch.add(target);
+                }
             }
         }
     }
 
     private static boolean sourceThreatened(final Player ai, final SpellAbility sa, final StackState stack) {
         final Card source = sa.getHostCard();
-        if (stack.deathtouch.contains(source)
-                || stack.pendingSourceDamage >= source.getNetToughness() - source.getDamage()) {
+        final boolean canDieToDamage = source.isCreature() && canBeKilled(source);
+        if (canDieToDamage && (stack.deathtouch.contains(source)
+                || stack.pendingSourceDamage > 0
+                && stack.pendingSourceDamage >= source.getNetToughness() - source.getDamage())) {
             return true;
         }
         for (SpellAbilityStackInstance instance : ai.getGame().getStack()) {
             for (SpellAbility node = instance.getSpellAbility(); node != null; node = node.getSubAbility()) {
-                if (node.getActivatingPlayer() == ai) {
+                if (node.getActivatingPlayer() == ai || node.getApi() == null) {
                     continue;
                 }
                 switch (node.getApi()) {
                     case Destroy, GainControl, GainControlVariant -> {
-                        if (targets(node, source)) {
+                        if (targets(node, source) && (node.getApi() != ApiType.Destroy || canBeDestroyed(source))) {
                             return true;
                         }
                     }
@@ -315,12 +373,13 @@ public final class RepeatableDamage {
                         }
                     }
                     case DealDamage -> {
-                        if (!targets(node, source)) {
+                        if (!targets(node, source) || !canDieToDamage) {
                             break;
                         }
                         final int amount = AbilityUtils.calculateAmount(node.getHostCard(), node.getParam("NumDmg"), node);
-                        if (amount >= source.getNetToughness() - source.getDamage()
-                                || node.getHostCard().hasKeyword(Keyword.DEATHTOUCH) && amount > 0) {
+                        final int actual = ComputerUtilCombat.predictDamageTo(source, amount, node.getHostCard(), false);
+                        if (actual >= source.getNetToughness() - source.getDamage()
+                                || node.getHostCard().hasKeyword(Keyword.DEATHTOUCH) && actual > 0) {
                             return true;
                         }
                     }
@@ -328,11 +387,17 @@ public final class RepeatableDamage {
                         if (node.hasParam("ValidCards") && CardLists.getValidCards(new CardCollection(source),
                                 node.getParam("ValidCards"), node.getHostCard().getController(), node.getHostCard(), node)
                                 .contains(source)) {
-                            if (node.getApi() == ApiType.SacrificeAll || node.getApi() == ApiType.DestroyAll) {
+                            if (node.getApi() == ApiType.SacrificeAll
+                                    || node.getApi() == ApiType.DestroyAll && canBeDestroyed(source)) {
                                 return true;
                             }
+                            if (node.getApi() != ApiType.DamageAll || !canDieToDamage) {
+                                break;
+                            }
                             final int amount = AbilityUtils.calculateAmount(node.getHostCard(), node.getParam("NumDmg"), node);
-                            if (amount >= source.getNetToughness() - source.getDamage()) {
+                            final int actual = ComputerUtilCombat.predictDamageTo(source, amount, node.getHostCard(), false);
+                            if (actual >= source.getNetToughness() - source.getDamage()
+                                    || actual > 0 && node.getHostCard().hasKeyword(Keyword.DEATHTOUCH)) {
                                 return true;
                             }
                         }
@@ -342,6 +407,29 @@ public final class RepeatableDamage {
                                 && CardLists.getValidCards(new CardCollection(source), node.getParam("ValidCards"),
                                 node.getHostCard().getController(), node.getHostCard(), node).contains(source)) {
                             return true;
+                        }
+                    }
+                    case Pump, PumpAll -> {
+                        if (source.isCreature() && node.hasParam("NumDef")
+                                && saveTargets(ai, node).contains(source)) {
+                            final int change = AbilityUtils.calculateAmount(node.getHostCard(), node.getParam("NumDef"), node);
+                            final int remaining = source.getNetToughness() + change;
+                            if (change < 0 && (remaining <= 0
+                                    || canBeDestroyed(source) && remaining <= source.getDamage())) {
+                                return true;
+                            }
+                        }
+                    }
+                    case PutCounter, PutCounterAll -> {
+                        if (source.isCreature() && "M1M1".equals(node.getParam("CounterType"))
+                                && saveTargets(ai, node).contains(source)) {
+                            final int count = AbilityUtils.calculateAmount(node.getHostCard(),
+                                    node.getParamOrDefault("CounterNum", "1"), node);
+                            final int remaining = source.getNetToughness() - count;
+                            if (count > 0 && (remaining <= 0
+                                    || canBeDestroyed(source) && remaining <= source.getDamage())) {
+                                return true;
+                            }
                         }
                     }
                     default -> {
@@ -357,6 +445,15 @@ public final class RepeatableDamage {
         return ability.getTargets() != null && ability.getTargets().getTargetCards().contains(card);
     }
 
+    private static boolean canBeKilled(final Card card) {
+        return canBeDestroyed(card) && ComputerUtil.possibleDamagePrevention(card) == 0;
+    }
+
+    private static boolean canBeDestroyed(final Card card) {
+        return !card.hasKeyword(Keyword.INDESTRUCTIBLE) && card.getShieldCount() == 0 && card.canBeDestroyed()
+                && !ComputerUtil.canRegenerate(card.getController(), card);
+    }
+
     private static boolean stackThreatensCreatureSave(final Player ai, final SpellAbility sa, final StackState stack) {
         if (stack.savingTargets.isEmpty()) {
             return false;
@@ -364,9 +461,11 @@ public final class RepeatableDamage {
         final SpellAbility node = damageNode(sa);
         final CardCollection affected = CardLists.getValidCards(ai.getGame().getCardsIn(ZoneType.Battlefield),
                 node.getParam("ValidCards"), sa.getHostCard().getController(), sa.getHostCard(), node);
+        final int damage = AbilityUtils.calculateAmount(sa.getHostCard(), node.getParam("NumDmg"), node);
         for (Card creature : stack.savingTargets) {
             if (affected.contains(creature) && creature.getNetToughness() - creature.getDamage()
-                    <= stack.damage.getOrDefault(creature, 0) + AbilityUtils.calculateAmount(sa.getHostCard(), node.getParam("NumDmg"), node)) {
+                    <= stack.damage.getOrDefault(creature, 0) + MAX_ACTIVATIONS
+                    * ComputerUtilCombat.predictDamageTo(creature, damage, sa.getHostCard(), false)) {
                 return true;
             }
         }
@@ -374,10 +473,30 @@ public final class RepeatableDamage {
     }
 
     private static boolean savesCreatures(final SpellAbility sa) {
+        if (sa.getApi() == null) {
+            return false;
+        }
         return switch (sa.getApi()) {
-            case Pump, PumpAll, PutCounter, PutCounterAll, Regeneration, PreventDamage, Protection, ProtectionAll -> true;
+            case Pump, PumpAll -> sa.hasParam("NumDef")
+                    && AbilityUtils.calculateAmount(sa.getHostCard(), sa.getParam("NumDef"), sa) > 0
+                    || sa.hasParam("KW") && (sa.getParam("KW").contains("Indestructible")
+                    || sa.getParam("KW").contains("Protection"));
+            case PutCounter, PutCounterAll -> "P1P1".equals(sa.getParam("CounterType"));
+            case Regenerate, Regeneration, PreventDamage, Protection, ProtectionAll -> true;
             default -> false;
         };
+    }
+
+    private static int toughnessBoost(final SpellAbility sa) {
+        if ((sa.getApi() == ApiType.Pump || sa.getApi() == ApiType.PumpAll)
+                && sa.hasParam("NumDef") && !sa.hasParam("KW")) {
+            return Math.max(0, AbilityUtils.calculateAmount(sa.getHostCard(), sa.getParam("NumDef"), sa));
+        }
+        if ((sa.getApi() == ApiType.PutCounter || sa.getApi() == ApiType.PutCounterAll)
+                && "P1P1".equals(sa.getParam("CounterType"))) {
+            return Math.max(0, AbilityUtils.calculateAmount(sa.getHostCard(), sa.getParamOrDefault("CounterNum", "1"), sa));
+        }
+        return 0;
     }
 
     private static CardCollection saveTargets(final Player ai, final SpellAbility sa) {
@@ -389,6 +508,9 @@ public final class RepeatableDamage {
             targets.addAll(CardLists.getValidCards(ai.getGame().getCardsIn(ZoneType.Battlefield),
                     sa.getParam("ValidCards"), sa.getHostCard().getController(), sa.getHostCard(), sa));
         }
+        if (sa.hasParam("Defined")) {
+            targets.addAll(AbilityUtils.getDefinedCards(sa.getHostCard(), sa.getParam("Defined"), sa));
+        }
         return targets;
     }
 
@@ -397,14 +519,20 @@ public final class RepeatableDamage {
         if (combat == null) {
             return false;
         }
+        if (ai.getGame().getPhaseHandler().getPhase().isBefore(PhaseType.COMBAT_DECLARE_BLOCKERS)) {
+            return false;
+        }
         int unblockedDamage = 0;
         for (Card attacker : combat.getAttackersOf(ai)) {
             if (!combat.isBlocked(attacker)) {
-                unblockedDamage += Math.max(0, attacker.getNetCombatDamage());
+                if (attacker.hasKeyword(Keyword.INFECT) || attacker.hasDoubleStrike() || attacker.hasFirstStrike()) {
+                    return false;
+                }
+                unblockedDamage += ComputerUtilCombat.predictDamageTo(ai,
+                        Math.max(0, attacker.getNetCombatDamage()), attacker, true);
             }
         }
-        return unblockedDamage > 0
-                && ai.getLife() <= ComputerUtilCombat.predictDamageTo(ai, unblockedDamage, null, true);
+        return unblockedDamage > 0 && ai.getLife() <= unblockedDamage;
     }
 
     private static SpellAbility damageNode(final SpellAbility sa) {
@@ -418,7 +546,12 @@ public final class RepeatableDamage {
 
     private static final class StackState {
         private final Map<Card, Integer> damage = new HashMap<>();
+        private final Map<Card, Integer> damageAfterSave = new HashMap<>();
+        private final Map<Card, Integer> toughnessBoost = new HashMap<>();
+        private final Map<Player, Integer> playerDamage = new HashMap<>();
         private final Set<Card> deathtouch = new HashSet<>();
+        private final Set<Card> deathtouchAfterSave = new HashSet<>();
+        private final Set<Card> uncertainSaved = new HashSet<>();
         private final Set<Card> savingTargets = new HashSet<>();
         private boolean hasPendingDamageAll;
         private boolean hasStack;
