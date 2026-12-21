@@ -6,12 +6,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import forge.ai.ComputerUtilMana;
+import forge.ai.ComputerUtilCombat;
 import forge.game.card.CardLists;
 
 import forge.game.GameEntity;
 import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.card.CounterEnumType;
+import forge.game.keyword.Keyword;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.TargetRestrictions;
@@ -64,7 +66,7 @@ public final class LegalityGuard {
             if (drawsPastTheLibrary(ai, sa)) {
                 return "draw-would-lose";
             }
-            if (takesAllItsLife(ai, sa)) {
+            if (takesAllItsLife(ai, sa) || takesLethalPoison(ai, sa)) {
                 return "suicide";
             }
             return null;
@@ -147,13 +149,38 @@ public final class LegalityGuard {
             if (node.hasParam("ConditionCheckSVar") || node.hasParam("ConditionPresent")) {
                 continue;
             }
+            final boolean damageCausesLifeLoss = node.getHostCard() == null
+                    || !node.getHostCard().hasKeyword(Keyword.INFECT);
             if ((api == ApiType.LoseLife && affects(ai, node, "") && amountOf(node, "LifeAmount", "0") >= ai.getLife())
-                    || (api == ApiType.DealDamage && affects(ai, node, "") && amountOf(node, "NumDmg", "0") >= ai.getLife())) {
+                    || (api == ApiType.DealDamage && damageCausesLifeLoss && affects(ai, node, "")
+                    && amountOf(node, "NumDmg", "0") >= ai.getLife())) {
                 return true;
             }
-            if (api == ApiType.DamageAll && damagesAi(ai, node) && amountOf(node, "NumDmg", "0") >= ai.getLife()
+            if (api == ApiType.DamageAll && damageCausesLifeLoss && damagesAi(ai, node)
+                    && amountOf(node, "NumDmg", "0") >= ai.getLife()
                     && ai.getLife() <= ai.getOpponentsSmallestLifeTotal()) {
                 return true; // each player takes it and the AI is the one who dies first (or with him)
+            }
+        }
+        return false;
+    }
+
+    private static boolean takesLethalPoison(final Player ai, final SpellAbility sa) {
+        if (ai.cantLose() || !ai.canReceiveCounters(CounterEnumType.POISON)) {
+            return false;
+        }
+        for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
+            final ApiType api = node.getApi();
+            if (node.getHostCard() == null || !node.getHostCard().hasKeyword(Keyword.INFECT)
+                    || node.hasParam("ConditionCheckSVar") || node.hasParam("ConditionPresent")
+                    || !(api == ApiType.DealDamage && affects(ai, node, "")
+                    || api == ApiType.DamageAll && damagesAi(ai, node))) {
+                continue;
+            }
+            final int damage = ComputerUtilCombat.predictDamageTo(ai, amountOf(node, "NumDmg", "0"),
+                    node.getHostCard(), false);
+            if (ai.getPoisonCounters() + damage >= ai.getGame().getRules().getPoisonCountersToLose()) {
+                return true;
             }
         }
         return false;
