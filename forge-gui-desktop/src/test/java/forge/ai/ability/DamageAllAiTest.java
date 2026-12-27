@@ -532,6 +532,46 @@ public class DamageAllAiTest extends AITest {
     }
 
     @Test(timeOut = 180_000)
+    public void castsShamanAndStacksOnlyTheNecessaryActivationsInBothModes() {
+        for (boolean flatMc : new boolean[] {false, true}) {
+            for (int enemyToughness : new int[] {1, 2}) {
+                game = initAndCreateGame();
+                ai = game.getPlayers().get(1);
+                opponent = game.getPlayers().get(0);
+                game.AI_FLAT_MONTE_CARLO = flatMc;
+                game.AI_TIMEOUT = 10;
+                ((PlayerControllerAi) ai.getController()).getAi().setFlatMonteCarloOverride(flatMc);
+                fillLibrary(ai, 20);
+                fillLibrary(opponent, 20);
+                game.getPhaseHandler().devModeSet(forge.game.phase.PhaseType.MAIN2, ai);
+                addCardToZone("Krark-Clan Shaman", ai, ZoneType.Hand);
+                addCard("Mountain", ai);
+                addCards("Ichor Wellspring", 3, ai);
+                final String enemy = enemyToughness == 1 ? "Voldaren Epicure" : "Grizzly Bears";
+                addCards(enemy, enemyToughness == 1 ? 4 : 3, opponent);
+                game.getAction().checkStateEffects(true);
+
+                final List<SpellAbility> cast = ((PlayerControllerAi) ai.getController()).chooseSpellAbilityToPlay();
+                AssertJUnit.assertNotNull("Shaman should be cast", cast);
+                AssertJUnit.assertFalse("Shaman should be cast", cast.isEmpty());
+                AssertJUnit.assertEquals("Krark-Clan Shaman", cast.get(0).getHostCard().getName());
+                AssertJUnit.assertTrue(cast.get(0).isSpell());
+                AssertJUnit.assertTrue(PlaySpellAbility.playSpellAbility(ai.getController(), ai, cast.get(0)));
+                resolveStack();
+                source = findCardWithName(game, "Krark-Clan Shaman");
+                AssertJUnit.assertNotNull(source);
+                damage = source.getSpellAbilities().stream().filter(sa -> sa.getApi() == ApiType.DamageAll)
+                        .findFirst().orElseThrow();
+                damage.setActivatingPlayer(ai);
+                AssertJUnit.assertEquals(enemyToughness, playDamageUntilPass(flatMc, enemyToughness));
+                AssertJUnit.assertEquals(3 - enemyToughness, countCardsWithName(game, "Ichor Wellspring"));
+                resolveStack();
+                AssertJUnit.assertEquals(0, countCardsWithName(game, enemy));
+            }
+        }
+    }
+
+    @Test(timeOut = 180_000)
     public void paidActivationsResolveBeforeThePumpInBothModes() {
         for (boolean flatMc : new boolean[] {false, true}) {
             setUp(2);
