@@ -414,6 +414,11 @@ public class LegalityGuardTest extends FlatMcTestBase {
         AssertJUnit.assertEquals("suicide", LegalityGuard.problem(ai, sa));
         ai.setLife(20, null);
         AssertJUnit.assertNull(LegalityGuard.problem(ai, sa));
+        ai.setLife(3, null);
+        bolt.addIntrinsicKeyword("Infect");
+        AssertJUnit.assertNull("infect causes poison instead of life loss", LegalityGuard.problem(ai, sa));
+        ai.setPoisonCounters(7, opp);
+        AssertJUnit.assertEquals("suicide", LegalityGuard.problem(ai, sa));
     }
 
     @Test

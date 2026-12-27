@@ -1,6 +1,7 @@
 package forge.ai.simulation;
 
 import forge.ai.ComputerUtilCard;
+import forge.ai.ability.RepeatableDamage;
 import forge.game.ability.AbilityUtils;
 import forge.game.ability.ApiType;
 import forge.game.card.Card;
@@ -54,6 +55,9 @@ public final class MassRemoval {
     public static boolean worthOffering(final Player ai, final SpellAbility sa) {
         try {
             final SpellAbility node = isWipe(sa) ? wipeNode(sa) : null;
+            if (node != null && RepeatableDamage.isApplicable(sa)) {
+                return RepeatableDamage.shouldActivate(ai, sa);
+            }
             return node != null && ai != null && judge(ai, sa, node);
         } catch (final RuntimeException e) {
             return false; // a refinement only: the heuristics' own choice stands

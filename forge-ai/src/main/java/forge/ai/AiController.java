@@ -2537,7 +2537,12 @@ public class AiController {
 
             if (!mustRespond) {
                 saList = ComputerUtilAbility.getSpellAbilities(cards, player); // get the SA list early to check for copy SAs
-                if (ComputerUtilAbility.getFirstCopySASpell(saList) == null) {
+                final boolean repeatableDamageResponse = forge.ai.ability.RepeatableDamage.hasPendingActivation(player)
+                        && saList.stream().anyMatch(candidate -> {
+                            candidate.setActivatingPlayer(player);
+                            return forge.ai.ability.RepeatableDamage.shouldActivate(player, candidate);
+                        });
+                if (ComputerUtilAbility.getFirstCopySASpell(saList) == null && !repeatableDamageResponse) {
                     // Nothing to copy the spell with, so do nothing.
                     return null;
                 }
@@ -2606,6 +2611,7 @@ public class AiController {
             }
             final Card h = spellAbility.getHostCard();
             return h != null && ((ComputerUtilCard.isCardRemAIDeck(h) && !flatMc
+                    && !forge.ai.ability.RepeatableDamage.isApplicable(spellAbility)
                     && !("Scapeshift".equals(h.getName()) && RampPlan.valakutAccessible(player) && RampPlan.scapeshiftLethal(player)))
                     || ("Scapeshift".equals(h.getName()) && RampPlan.scapeshiftMustWait(player))
                     || (ComboAssembly.deadOnArrival(player, spellAbility) && vetoed(spellAbility, "dead-on-arrival"))
@@ -2777,7 +2783,11 @@ public class AiController {
             chosenSa = chooseSpellAbilityToPlayFromList(planarRolls, true);
         }
 
-        if (topOwnedByAI && !mustRespond && chosenSa != ComputerUtilAbility.getFirstCopySASpell(saList)) {
+        final boolean repeatableDamageResponse = chosenSa != null
+                && forge.ai.ability.RepeatableDamage.hasPendingActivation(player)
+                && forge.ai.ability.RepeatableDamage.shouldActivate(player, chosenSa);
+        if (topOwnedByAI && !mustRespond && chosenSa != ComputerUtilAbility.getFirstCopySASpell(saList)
+                && !repeatableDamageResponse) {
             return null; // not planning to copy the spell and not marked as something the AI would respond to
         }
 
@@ -3328,6 +3338,7 @@ public class AiController {
     public boolean isFlatMcOnlyPlay(final SpellAbility sa) {
         final Card h = sa == null ? null : sa.getHostCard();
         return h != null && ComputerUtilCard.isCardRemAIDeck(h) && flatMonteCarloActive()
+                && !forge.ai.ability.RepeatableDamage.isApplicable(sa)
                 && !deckPlan(player).combos.isKeyCard(h) && !TutorPlan.hasPlanTarget(player, sa);
     }
 
